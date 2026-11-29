@@ -368,6 +368,7 @@ class MainActivity : Activity() {
         view.webChromeClient = filePicker
         // target="_blank" follows the same navigation policy as ordinary links.
         view.settings.setSupportMultipleWindows(false)
+        view.addJavascriptInterface(FilesBridge(view), "StarPilotFiles")
         view.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             if (web === view) {
                 val local = Networks.localOrigin(url) == origin
@@ -379,15 +380,34 @@ class MainActivity : Activity() {
             }
         }
     }
-    private data class GalaxyDownload(val url: String, val name: String, val type: String, val userAgent: String?, val cookie: String?)
+    /** Files the page builds itself (toggle backups, console text) arrive as blob: or data: links, which WebView can't download. */
+    // WebView calls this class through the StarPilotFiles JavaScript interface.
+    @Suppress("unused")
+    inner class FilesBridge(private val view: WebView) {
+        @JavascriptInterface fun save(name: String, type: String, base64: String) {
+            if (base64.length > 40_000_000) { runOnUiThread { if (web === view) message("This file is too large to save from the app.") }; return }
+            val bytes = runCatching { Base64.getMimeDecoder().decode(base64) }.getOrNull()
+            runOnUiThread {
+                if (web !== view) return@runOnUiThread
+                if (bytes == null) message("Couldn't prepare ${safeFileName(name)}. Try again.")
+                else chooseDownloadDestination(GalaxyDownload("", safeFileName(name), type.takeIf { it.isNotBlank() } ?: "application/octet-stream", null, null, bytes))
+            }
+        }
+        @JavascriptInterface fun failed(name: String) { runOnUiThread { if (web === view) message("Couldn't prepare ${safeFileName(name)}. Try again.") } }
+    }
+    private class GalaxyDownload(val url: String, val name: String, val type: String, val userAgent: String?, val cookie: String?, val data: ByteArray? = null)
     private val galaxyDownloadRequest = 3003
     private var pendingGalaxyDownload: GalaxyDownload? = null
+    private fun safeFileName(name: String) = name.substringAfterLast('/').substringAfterLast('\\').filter { it >= ' ' }.trim().take(120).ifBlank { "galaxy-download" }
     private fun saveGalaxyDownload(url: String, userAgent: String?, disposition: String?, mimeType: String?) {
+        val name = safeFileName(URLUtil.guessFileName(url, disposition, mimeType))
+        chooseDownloadDestination(GalaxyDownload(url, name, mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream",
+            userAgent, CookieManager.getInstance().getCookie(url)))
+    }
+    private fun chooseDownloadDestination(download: GalaxyDownload) {
         if (pendingGalaxyDownload != null) { message("Choose where to save the current file first."); return }
-        val name = URLUtil.guessFileName(url, disposition, mimeType).substringAfterLast('/').substringAfterLast('\\')
-            .take(120).ifBlank { "galaxy-download" }
-        pendingGalaxyDownload = GalaxyDownload(url, name, mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream",
-            userAgent, CookieManager.getInstance().getCookie(url))
+        val name = download.name
+        pendingGalaxyDownload = download
         try {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -406,6 +426,11 @@ class MainActivity : Activity() {
         Thread {
             var connection: HttpURLConnection? = null
             val result = runCatching {
+                download.data?.let { bytes ->
+                    contentResolver.openOutputStream(destination, "w")?.use { it.write(bytes) }
+                        ?: error("The selected location could not be written.")
+                    return@runCatching
+                }
                 val network = if (Networks.localOrigin(download.url) != null) Networks.commaLan(this)?.first
                     else Networks.internet(this)
                 requireNotNull(network) { "The Galaxy network is unavailable. Reconnect and try again." }
@@ -688,6 +713,7 @@ class MainActivity : Activity() {
     private fun installVibrationBridge(view: WebView) {
         if (web !== view) return
         view.evaluateJavascript("(function(){try{navigator.vibrate=function(pattern){try{StarPilotApp.vibrate(JSON.stringify(pattern));return true}catch(e){return false}}}catch(e){}})();", null)
+        view.evaluateJavascript(PAGE_FILE_DOWNLOADS, null)
     }
     private fun vibrateFromWeb(pattern: String) {
         if (pattern.length > 128) return
@@ -2163,3 +2189,6 @@ class MainActivity : Activity() {
         filePicker.cancel(); web?.destroy(); Networks.manager(this).bindProcessToNetwork(null); super.onDestroy()
     }
 }
+
+/** Hands page-built downloads (blob: and data: links) to StarPilotFiles, since WebView can't download them. */
+private const val PAGE_FILE_DOWNLOADS = """(function(){try{if(window.__starpilotFiles||typeof StarPilotFiles==='undefined')return;window.__starpilotFiles=1;var blobs=new Map(),create=URL.createObjectURL,revoke=URL.revokeObjectURL;URL.createObjectURL=function(o){var u=create.call(URL,o);if(o instanceof Blob)blobs.set(u,o);return u};URL.revokeObjectURL=function(u){setTimeout(function(){blobs.delete(u)},60000);return revoke.call(URL,u)};function save(a){var h=a.href||'';if(!/^(blob|data):/i.test(h))return false;var name=a.getAttribute('download')||'';var known=blobs.get(h);(known?Promise.resolve(known):fetch(h).then(function(r){return r.blob()})).then(function(b){return new Promise(function(ok,fail){var r=new FileReader();r.onload=function(){var d=String(r.result);StarPilotFiles.save(name,b.type||'',d.slice(d.indexOf(',')+1));ok()};r.onerror=fail;r.readAsDataURL(b)})}).catch(function(){StarPilotFiles.failed(name)});return true}document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[download]');if(a&&!e.defaultPrevented&&save(a))e.preventDefault()},true);var click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(!this.isConnected&&this.hasAttribute('download')&&save(this))return;return click.call(this)}}catch(e){}})();"""
