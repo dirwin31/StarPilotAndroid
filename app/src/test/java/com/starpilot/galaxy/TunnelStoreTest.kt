@@ -50,8 +50,56 @@ class TunnelStoreTest {
         assertNull(store().load())
         assertFalse(store().verified())
         store().save(credential)
-        context.getSharedPreferences("tunnel", Context.MODE_PRIVATE).edit().putString("token", "corrupt").commit()
+        context.getSharedPreferences("tunnel", Context.MODE_PRIVATE).edit().putString("keys", "corrupt").commit()
         assertNull(store().load())
         assertFalse(store().verified())
+    }
+
+    private val other = TunnelCredential("Zz9876543210abcd", "c".repeat(64))
+
+    @Test fun severalCommasKeepTheirKeysAndOneIsActive() {
+        store().save(credential)
+        store().save(other, verified = false)
+        assertEquals(other, store().load())
+        assertEquals(listOf(credential, other), store().all().map { it.credential })
+        assertFalse(store().verified())
+        assertTrue(store().select(credential.slug))
+        assertEquals(credential, store().load())
+        assertTrue(store().verified())
+        assertFalse(store().select("Nope000000000000"))
+        store().rename(other.slug, "  Garage  ")
+        assertEquals("Garage", store().all().last().name)
+        store().save(other)
+        assertEquals("Garage", store().all().first { it.credential == other }.name)
+        assertEquals(2, store().all().size)
+        val prefs = context.getSharedPreferences("tunnel", Context.MODE_PRIVATE)
+        assertFalse(prefs.all.values.any { it.toString().contains(other.slug) || it.toString().contains("Garage") })
+    }
+
+    @Test fun removingTheActiveCommaFallsBackToAnother() {
+        store().save(credential)
+        store().save(other)
+        store().remove(other.slug)
+        assertEquals(credential, store().load())
+        assertEquals(1, store().all().size)
+        store().remove(credential.slug)
+        assertNull(store().load())
+        assertTrue(context.getSharedPreferences("tunnel", Context.MODE_PRIVATE).all.isEmpty())
+    }
+
+    @Test fun singleKeyFromOlderVersionsIsMigrated() {
+        val s = store()
+        val enc: (String) -> String = { value ->
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secret) }
+            Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()))
+        }
+        context.getSharedPreferences("tunnel", Context.MODE_PRIVATE).edit()
+            .putString("slug", enc(credential.slug)).putString("token", enc(credential.token)).putLong("verifiedAt", 5).commit()
+        assertEquals(credential, s.load())
+        assertTrue(s.verified())
+        val prefs = context.getSharedPreferences("tunnel", Context.MODE_PRIVATE)
+        assertEquals(setOf("keys"), prefs.all.keys)
+        store().save(other)
+        assertEquals(listOf(credential, other), store().all().map { it.credential })
     }
 }

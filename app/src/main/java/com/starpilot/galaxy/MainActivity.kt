@@ -312,6 +312,7 @@ class MainActivity : Activity() {
             override fun onPageFinished(v: WebView, url: String) {
                 if (web === v && Networks.localOrigin(url) == origin) {
                     prefs.edit().putString("host", origin).apply(); share = null; installVibrationBridge(v); revealWeb()
+                    if (route == Route.HOME_NETWORK) fetchLanName(wifi.first, origin)
                     Distribution.checkAsync(this@MainActivity)
                     GalaxyUpdates.checkAsync(this@MainActivity) {}
                     connectedSentry()
@@ -321,7 +322,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        showWeb(view, route, if (route == Route.GALAXY_WIFI) "Galaxy Wi-Fi" else "Home network, ${address(origin)}", waitForPage = true)
+        showWeb(view, route, if (route == Route.GALAXY_WIFI) "Galaxy Wi-Fi" else lanName(origin)?.let { "Home network · $it" } ?: "Home network, ${address(origin)}", waitForPage = true)
         // A comma that vanished mid-load can leave the page pending for a long time.
         val watchdogMs = if (route == Route.HOME_NETWORK && mode == "auto" && pairing.load() != null) 4000L else 10000L
         pageWatchdog = Runnable { if (web === view && screen != null) pageFailed(view) }.also { handler.postDelayed(it, watchdogMs) }
@@ -570,13 +571,119 @@ class MainActivity : Activity() {
             insets
         }
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Palette.SPACE) }
-        panel.addView(ConnectScreen.webBar(this, route, label) { connections() })
+        val switcher: (() -> Unit)? = when (route) {
+            Route.HOME_NETWORK -> ::switchLanComma
+            Route.TUNNEL -> ::switchRemoteComma
+            else -> null
+        }
+        panel.addView(ConnectScreen.webBar(this, route, label, switcher) { connections() })
         panel.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         val overlay = screen
         if (!waitForPage || overlay == null) { screen = null; setContentView(panel); return }
         // Keep the connect screen over the page until it has loaded, instead of a blank WebView.
         (overlay.view.parent as? ViewGroup)?.removeView(overlay.view)
         setContentView(FrameLayout(this).apply { addView(panel, -1, -1); addView(overlay.view, -1, -1) })
+    }
+    /** Name each home-network comma reported last, by origin, so the bar and switcher can show it before asking again. */
+    private fun lanName(host: String): String? = runCatching { JSONObject(prefs.getString("lanNames", "{}") ?: "{}").optString(host).takeIf { it.isNotEmpty() } }.getOrNull()
+    private fun rememberLanName(host: String, name: String) {
+        val names = runCatching { JSONObject(prefs.getString("lanNames", "{}") ?: "{}") }.getOrElse { JSONObject() }
+        if (names.optString(host) == name) return
+        if (names.length() >= 20) names.keys().asSequence().firstOrNull()?.let(names::remove)
+        prefs.edit().putString("lanNames", names.put(host, name).toString()).apply()
+    }
+    private fun fetchLanName(network: Network, host: String, done: (String) -> Unit = {}) {
+        val cookie = CookieManager.getInstance().getCookie(host)
+        Thread { CommaSwitchSheet.deviceName(network::openConnection, host, cookie)?.let { name -> runOnUiThread { rememberLanName(host, name); done(name) } } }.start()
+    }
+
+    /** Tapping the home-network name at the top of Galaxy: every comma on this Wi-Fi, to open another. */
+    private fun switchLanComma() {
+        val wifi = Networks.wifi(this, false) ?: run { message("Join the same Wi-Fi as your commas first."); return }
+        val current = origin
+        val generation = connectionGeneration.get()
+        val sheet = CommaSwitchSheet(this, Route.HOME_NETWORK, PreferredWifi.currentName(this)?.let { "On $it" } ?: "On this Wi-Fi network")
+        var hosts = listOf(current)
+        var search: LanDiscovery? = null
+        fun render() { sheet.items(hosts.map { CommaSwitchSheet.Item(it, lanName(it) ?: "StarPilot", address(it), it == current) }) }
+        fun scan() {
+            search?.close()
+            sheet.status("Searching this network for other commas…")
+            search = LanDiscovery(this, wifi.first, 12000L) { found, _ ->
+                search = null
+                if (!sheet.showing || generation != connectionGeneration.get()) return@LanDiscovery
+                hosts = (listOf(current) + found).distinct()
+                render()
+                sheet.status(if (hosts.size == 1) "No other comma answered on this network. Check that it's on and Galaxy is enabled." else null)
+                hosts.forEach { host -> fetchLanName(wifi.first, host) { if (sheet.showing) render() } }
+            }.also { it.start() }
+        }
+        render()
+        sheet.onPick { item ->
+            if (generation != connectionGeneration.get()) return@onPick
+            // Discovery can report addresses this phone can't reach (another VLAN, a hotspot address): keep the open comma unless the new one answers.
+            showNotice("Checking ${item.name}…")
+            Thread {
+                val ok = CommaSwitchSheet.answers(wifi.first::openConnection, item.key)
+                runOnUiThread {
+                    if (isDestroyed || generation != connectionGeneration.get()) return@runOnUiThread
+                    if (ok) connect(item.key) else message("Couldn't reach ${item.name} at ${address(item.key)} from this phone. Staying on the current comma.")
+                }
+            }.start()
+        }.onDismiss { search?.close(); search = null }
+            .action("Search again", keepOpen = true) { scan() }
+            .show()
+        scan()
+    }
+
+    private fun remoteName(entry: TunnelStore.Entry) = entry.name.ifEmpty { "comma ${entry.credential.slug.take(4)}" }
+
+    /** Tapping the Remote name at the top of Galaxy: every comma with a saved remote key, plus a way to add one. */
+    private fun switchRemoteComma() {
+        val sheet = CommaSwitchSheet(this, Route.TUNNEL, "Remote · firestar.link")
+        fun render() {
+            val active = tunnel.active()?.credential?.slug
+            val saved = tunnel.all()
+            sheet.items(saved.map {
+                CommaSwitchSheet.Item(it.credential.slug, remoteName(it), "Galaxy ID ${it.credential.slug.take(4)}…",
+                    it.credential.slug == active && activeRoute == Route.TUNNEL)
+            })
+            sheet.status(if (saved.size <= 1) "Only one comma is saved. Add another comma's remote key to switch between them." else null)
+        }
+        render()
+        sheet.onPick { item ->
+            val target = tunnel.all().firstOrNull { it.credential.slug == item.key } ?: return@onPick
+            val generation = connectionGeneration.get()
+            // Commas live in cars and are often offline: only leave the open comma once the new one answers.
+            showNotice("Checking ${remoteName(target)}…")
+            Thread {
+                val result = TunnelProbe.check(this, target.credential)
+                runOnUiThread {
+                    if (isDestroyed || generation != connectionGeneration.get()) return@runOnUiThread
+                    when (result) {
+                        TunnelProbe.Result.REACHABLE -> if (tunnel.select(item.key)) connectTunnel()
+                        TunnelProbe.Result.UNREACHABLE -> message("${remoteName(target)} is offline right now. Staying on the current comma.")
+                        TunnelProbe.Result.BAD_KEY -> {
+                            tunnel.remove(item.key)
+                            message("${remoteName(target)}'s remote key no longer works, so it was removed. Add it again from StarPilot → Galaxy → Access.")
+                        }
+                    }
+                }
+            }.start()
+        }
+            .action("Add another comma") { offerRemotePairing() }
+            .show()
+        refreshRemoteNames(tunnel.all().map { it.credential }) { if (sheet.showing) render() }
+    }
+    private fun refreshRemoteNames(credentials: List<TunnelCredential>, done: () -> Unit = {}) {
+        val network = Networks.internet(this) ?: return
+        Thread {
+            credentials.forEach { credential ->
+                CommaSwitchSheet.deviceName(network::openConnection, credential.webUrl, "galaxy_session=${credential.sessionToken}")?.let { name ->
+                    tunnel.rename(credential.slug, name); runOnUiThread(done)
+                }
+            }
+        }.start()
     }
     private fun installVibrationBridge(view: WebView) {
         if (web !== view) return
@@ -700,13 +807,20 @@ class MainActivity : Activity() {
                 action("Preferred Wi-Fi", if (prefs.getBoolean(PreferredWifi.ENABLED, false)) "Search saved networks only" else "Search any Wi-Fi network") { preferredWifiSettings() }
             }
             .group("Remote access") {
-                if (tunnel.load() != null) {
-                    action("Forget remote key", danger = true) {
+                val active = tunnel.active()
+                if (active != null) {
+                    val others = tunnel.all().size - 1
+                    if (others > 0) action("Switch remote comma", "${others + 1} commas saved · tap the name at the top of Galaxy to switch") { switchRemoteComma() }
+                    action("Add another comma", "Save a remote key for another comma") { offerRemotePairing() }
+                    action(if (others > 0) "Forget ${remoteName(active)}'s remote key" else "Forget remote key", danger = true) {
                         AlertDialog.Builder(this@MainActivity).setTitle("Forget remote key?")
-                            .setMessage("This removes the saved remote key from this phone. You'll need to set up remote access again to use the tunnel.")
+                            .setMessage(if (others > 0) "This removes ${remoteName(active)}'s remote key from this phone. Your other saved commas stay."
+                                else "This removes the saved remote key from this phone. You'll need to set up remote access again to use the tunnel.")
                             .setNegativeButton("Cancel", null)
                             .setPositiveButton("Forget") { _, _ ->
-                                remotePairingRevision++; prefs.edit().putBoolean("autoImportRemoteKey", false).apply(); tunnel.clear(); if (activeRoute == Route.TUNNEL) connect()
+                                remotePairingRevision++
+                                if (others == 0) prefs.edit().putBoolean("autoImportRemoteKey", false).apply()
+                                tunnel.remove(active.credential.slug); if (activeRoute == Route.TUNNEL) connect()
                             }.show()
                     }
                 } else {
@@ -1020,7 +1134,7 @@ class MainActivity : Activity() {
                     if (generation != connectionGeneration.get() || prefs.getString("transport", "auto") != "auto") return@runOnUiThread
                     if (lanOk && automaticWifiAllowed() && Networks.wifi(this, false)?.first == lan?.first) connect(lan!!.second)
                     else if (remote == TunnelProbe.Result.REACHABLE) { supersedeConnection(); showTunnel(credential!!) }
-                    else if (remote == TunnelProbe.Result.BAD_KEY) tunnel.clear()
+                    else if (remote == TunnelProbe.Result.BAD_KEY) tunnel.remove(credential!!.slug)
                 }
             }.start()
         }, 2000)
@@ -1046,7 +1160,7 @@ class MainActivity : Activity() {
                     routeError = if (result == TunnelProbe.Result.BAD_KEY) "App key didn't work. Copy it again from StarPilot → Galaxy → Access." else "Remote is unreachable"
                     routeDetails[Route.TUNNEL] = routeError
                     DiagnosticLog.failure("Tunnel probe: ${result.name}")
-                    if (result == TunnelProbe.Result.BAD_KEY) tunnel.clear()
+                    if (result == TunnelProbe.Result.BAD_KEY) tunnel.remove(credential.slug)
                     if (!fallbackFrom(Route.TUNNEL)) disconnected().apply { route(Route.TUNNEL, RouteState.FAILED, routeError) }
                 }
             }
@@ -1229,12 +1343,12 @@ class MainActivity : Activity() {
             }
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? =
                 if (Networks.tunnelOrigin(request.url.toString(), credential.slug)) null else WebResourceResponse("text/plain", "UTF-8", 403, "Denied", emptyMap(), ByteArrayInputStream(byteArrayOf()))
-            override fun onPageFinished(v: WebView, url: String) { if (web === v && Networks.tunnelOrigin(url, credential.slug)) { installVibrationBridge(v); revealWeb(); connectedSentry(); syncOfflineChanges(v) } }
+            override fun onPageFinished(v: WebView, url: String) { if (web === v && Networks.tunnelOrigin(url, credential.slug)) { installVibrationBridge(v); revealWeb(); connectedSentry(); syncOfflineChanges(v); refreshRemoteNames(listOf(credential)) } }
             override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                 if (request.isForMainFrame && response.statusCode in setOf(401, 403)) runOnUiThread {
                     if (web === v) {
                         DiagnosticLog.failure("Tunnel page HTTP ${response.statusCode}")
-                        tunnel.clear(); if (!fallbackFrom(Route.TUNNEL)) disconnected()
+                        tunnel.remove(credential.slug); if (!fallbackFrom(Route.TUNNEL)) disconnected()
                     }
                 }
             }
@@ -1245,7 +1359,8 @@ class MainActivity : Activity() {
                 } }
             }
         }
-        showWeb(view, Route.TUNNEL, "Remote · firestar.link", waitForPage = true)
+        val name = tunnel.all().firstOrNull { it.credential.slug == credential.slug }?.name.orEmpty()
+        showWeb(view, Route.TUNNEL, if (name.isEmpty()) "Remote · firestar.link" else "Remote · $name", waitForPage = true)
         CookieManager.getInstance().setCookie("https://galaxy.firestar.link", "galaxy_session=${credential.sessionToken}; Path=/; Secure; HttpOnly") {
             if (web === view) view.loadUrl(credential.webUrl + "#" + pageHash())
         }

@@ -324,18 +324,35 @@ class ConnectScreen(private val activity: Activity, private val onRoute: (Route)
 
     companion object {
         /** Slim bar above live pages: which connection is in use, and a way to change it. */
-        fun webBar(activity: Activity, route: Route, label: String, onConnections: () -> Unit): View {
+        fun webBar(activity: Activity, route: Route, label: String, onSwitch: (() -> Unit)? = null, onConnections: () -> Unit): View {
             val dp = activity.resources.displayMetrics.density
             fun px(value: Number) = (value.toFloat() * dp).roundToInt()
-            val bar = LinearLayout(activity).apply {
+            // The route and comma in use. On the home network and Remote, tapping it switches to another comma there.
+            val current = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = px(48); setPadding(px(16), 0, px(4), 0)
+                minimumHeight = px(48); setPadding(px(12), 0, px(10), 0)
                 addView(ImageView(activity).apply { setImageResource(route.icon); imageTintList = ColorStateList.valueOf(Palette.CYAN) },
                     LinearLayout.LayoutParams(px(18), px(18)))
                 addView(TextView(activity).apply {
                     text = label; textSize = 14f; setTextColor(Palette.ON); typeface = Palette.medium
                     setSingleLine(); ellipsize = TextUtils.TruncateAt.END
-                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = px(10) })
+                    maxWidth = activity.resources.displayMetrics.widthPixels - px(200)
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(10) })
+                if (onSwitch != null) {
+                    addView(ImageView(activity).apply { setImageResource(R.drawable.ic_chevron_down); imageTintList = ColorStateList.valueOf(Palette.MUTED) },
+                        LinearLayout.LayoutParams(px(16), px(16)).apply { marginStart = px(6) })
+                    isClickable = true; isFocusable = true
+                    contentDescription = "$label. Switch comma"
+                    background = RippleDrawable(ColorStateList.valueOf(Palette.alpha(Palette.VIOLET, 60)), null,
+                        GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = px(12).toFloat() })
+                    setOnClickListener { onSwitch() }
+                }
+            }
+            val bar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = px(48); setPadding(px(4), 0, px(4), 0)
+                addView(LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; addView(current, LinearLayout.LayoutParams(-2, -2)) },
+                    LinearLayout.LayoutParams(0, -2, 1f))
                 addView(TextView(activity).apply {
                     setText(R.string.connections_title); textSize = 14f; setTextColor(Palette.VIOLET_SOFT); typeface = Palette.medium
                     gravity = Gravity.CENTER; minHeight = px(48); setPadding(px(12), 0, px(12), 0)
