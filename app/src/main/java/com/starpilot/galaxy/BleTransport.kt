@@ -88,6 +88,8 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             }
             // Android 14+ negotiates the MTU on its own as soon as the link is up, so it can land before service discovery finishes.
             if (!closed && event.kind == "mtu" && kind != "mtu") { applyMtu(event); continue }
+            // Reconnecting while the previous link is still up, Android reports the connection twice.
+            if (!closed && event.kind == "connect" && kind != "connect" && event.status == BluetoothGatt.GATT_SUCCESS) continue
             if (!closed && event.kind == kind && event.status in setOf(5, 8, 15)) {
                 DiagnosticLog.failure("BLE $kind access denied: GATT status=${event.status}")
                 throw GattDenied(event.status)

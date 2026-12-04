@@ -1951,14 +1951,21 @@ class MainActivity : Activity() {
             ble = transport
             try {
                 val remembered = pairing.deviceAddress()
-                val device = try { transport.connect(remembered) } catch (first: Exception) {
-                    if (remembered == null || generation != connectionGeneration.get()) throw first
-                    transport.close()
-                    transport = BleTransport(this, key, phoneHello())
-                    ble = transport
-                    transport.connect()
+                var device: String? = null
+                // Right after pairing the old link takes a few seconds to drop, and a connection made meanwhile fails.
+                for ((attempt, wait) in listOf(0L, 2000L, 5000L).withIndex()) {
+                    if (attempt > 0) {
+                        transport.close()
+                        Thread.sleep(wait)
+                        if (generation != connectionGeneration.get()) return@Thread
+                        transport = BleTransport(this, key, phoneHello())
+                        ble = transport
+                    }
+                    try { device = transport.connect(if (attempt == 0) remembered else null); break } catch (e: Exception) {
+                        if (attempt == 2 || generation != connectionGeneration.get() || (remembered == null && e is PairingNotRecognized)) throw e
+                    }
                 }
-                pairing.rememberDevice(device)
+                pairing.rememberDevice(device!!)
                 runOnUiThread { if (!isFinishing && generation == connectionGeneration.get()) showBluetooth(transport) else transport.close() }
             } catch (e: Exception) {
                 transport.close()
