@@ -4,6 +4,12 @@ package com.starpilot.galaxy
 object PhoneGps {
     const val PATH = "/api/companion/location"
     const val MAX_AGE_MS = 2000L
+    const val BLUETOOTH_RETRY_MIN_MS = 15_000L
+    const val BLUETOOTH_RETRY_MAX_MS = 300_000L
+    const val LAN_RETRY_MS = 15_000L
+
+    /** Bluetooth retry wait after another failure: doubles from 15 s, capped at 5 min, so a parked comma isn't polled forever. */
+    fun nextBluetoothRetry(currentMs: Long): Long = (currentMs * 2).coerceIn(BLUETOOTH_RETRY_MIN_MS, BLUETOOTH_RETRY_MAX_MS)
 
     data class Fix(
         val latitude: Double, val longitude: Double, val accuracy: Float, val timestamp: Long,

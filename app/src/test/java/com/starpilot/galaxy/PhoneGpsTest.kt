@@ -17,6 +17,11 @@ class PhoneGpsTest {
         assertFalse("bearing" in payload)
     }
 
+    @Test fun bluetoothRetryBacksOffToFiveMinutes() {
+        val waits = generateSequence(PhoneGps.BLUETOOTH_RETRY_MIN_MS) { PhoneGps.nextBluetoothRetry(it) }.take(7).toList()
+        assertEquals(listOf(15_000L, 30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L), waits)
+    }
+
     @Test fun rejectsOldOrUnusableFixes() {
         assertNull(PhoneGps.payload(fix, 2500))
         assertNull(PhoneGps.payload(fix, -1))

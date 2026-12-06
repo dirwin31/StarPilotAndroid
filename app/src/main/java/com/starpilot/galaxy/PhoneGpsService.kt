@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
@@ -31,7 +32,10 @@ class PhoneGpsService : Service(), LocationListener {
     @Volatile private var stopped = false
     private var sent = 0L
     private var cookie = ""
-    private var lastBluetoothAttempt = 0L
+    private var cookieOrigin = ""
+    private var bluetoothDelay = PhoneGps.BLUETOOTH_RETRY_MIN_MS
+    private var nextBluetoothAt = 0L
+    private var lanRetryAt = 0L
     private var own: BleTransport? = null
     private var status = ""
 
@@ -83,7 +87,7 @@ class PhoneGpsService : Service(), LocationListener {
     }
     private fun send(): Long {
         val ble = BleTransport.active?.takeIf { it.open }
-        if (ble == null) Networks.wifi(this)?.let { return post(it.first) }
+        if (ble != null) resetBluetoothBackoff() else lan()?.let { return it }
         try {
             val transport = ble ?: bluetooth() ?: error("StarPilot unavailable")
             // request() uses the same monitor; no other request can queue between
@@ -97,29 +101,45 @@ class PhoneGpsService : Service(), LocationListener {
             }
         } catch (error: Exception) {
             // A failed Bluetooth delivery must not block an available local link.
-            Networks.wifi(this)?.let { return post(it.first) }
+            lan()?.let { return it }
             throw error
         }
     }
-    /** Opens Bluetooth only when no other part of the app holds or is opening the connection. */
-    private fun bluetooth(): BleTransport? {
+    /** Galaxy Wi-Fi or the home network comma was last found on. A failed link waits before it is tried again. */
+    private fun lan(): Long? {
         val now = SystemClock.elapsedRealtime()
-        if (BleTransport.active != null || BleTransport.busy || now - lastBluetoothAttempt < 15_000) return null
+        if (now < lanRetryAt) return null
+        val (network, origin) = Networks.commaLan(this) ?: return null
+        return try { post(network, origin).also { resetBluetoothBackoff() } } catch (_: IOException) { lanRetryAt = now + PhoneGps.LAN_RETRY_MS; null }
+    }
+    private fun resetBluetoothBackoff() { bluetoothDelay = PhoneGps.BLUETOOTH_RETRY_MIN_MS; nextBluetoothAt = 0L }
+    /** Opens Bluetooth only when no other part of the app holds or is opening the connection; failures back off up to 5 min. */
+    private fun bluetooth(): BleTransport? {
+        if (BleTransport.active != null || BleTransport.busy || SystemClock.elapsedRealtime() < nextBluetoothAt) return null
         if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return null
         if (getSystemService(android.bluetooth.BluetoothManager::class.java).adapter?.isEnabled != true) return null
-        lastBluetoothAttempt = now
         val pairing = PairingStore(this)
         val key = pairing.load() ?: return null
         val address = pairing.deviceAddress() ?: return null
+        DiagnosticLog.record("Phone GPS: opening Bluetooth to send location")
         val transport = BleTransport(this, key)
-        return try { transport.connect(address); own = transport; transport } catch (_: Exception) { transport.close(); null }
+        return try {
+            transport.connect(address); own = transport; resetBluetoothBackoff(); transport
+        } catch (_: Exception) {
+            transport.close()
+            nextBluetoothAt = SystemClock.elapsedRealtime() + bluetoothDelay
+            DiagnosticLog.record("Phone GPS: Bluetooth unavailable; next try in ${bluetoothDelay / 1000}s")
+            bluetoothDelay = PhoneGps.nextBluetoothRetry(bluetoothDelay)
+            null
+        }
     }
-    private fun post(network: android.net.Network): Long {
+    private fun post(network: android.net.Network, origin: String): Long {
+        if (origin != cookieOrigin) { cookie = ""; cookieOrigin = origin }
         for (attempt in 0..1) {
-            if (cookie.isEmpty()) cookie = open(network, "/api/auth/session").run {
+            if (cookie.isEmpty()) cookie = open(network, origin, "/api/auth/session").run {
                 try { getHeaderField("Set-Cookie")?.substringBefore(';') ?: "" } finally { disconnect() }
             }
-            val connection = open(network, PhoneGps.PATH)
+            val connection = open(network, origin, PhoneGps.PATH)
             try {
                 connection.requestMethod = "POST"; connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
@@ -132,9 +152,9 @@ class PhoneGpsService : Service(), LocationListener {
         }
         error("Galaxy session unavailable")
     }
-    private fun open(network: android.net.Network, path: String) = (network.openConnection(URL(Networks.ORIGIN + path)) as HttpURLConnection).apply {
+    private fun open(network: android.net.Network, origin: String, path: String) = (network.openConnection(URL(origin + path)) as HttpURLConnection).apply {
         connectTimeout = 2000; readTimeout = 2000; instanceFollowRedirects = false
-        setRequestProperty("Origin", Networks.ORIGIN)
+        setRequestProperty("Origin", origin)
         if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
     }
     private fun notification(text: String): Notification {
