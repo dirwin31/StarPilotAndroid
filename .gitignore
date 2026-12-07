@@ -11,3 +11,9 @@ __pycache__/
 # Temporary Android emulator and UI verification files
 .avd-ui/
 .aa-ui-check.png
+
+# Local tooling and OS files
+.trail/
+.local-private/
+.pytest_cache/
+.DS_Store
