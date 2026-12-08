@@ -60,6 +60,7 @@ class MainActivity : Activity() {
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
             if (network in knownWifi || properties.linkAddresses.none { it.address is Inet4Address && it.address.isSiteLocalAddress }) return
             knownWifi.add(network)
+            DiagnosticLog.record("ROUTE Wi-Fi with a private address appeared; active=${activeRoute?.name ?: "none"}")
             PendingShare.deliver(this@MainActivity)
             // Open Galaxy as soon as the phone joins a Wi-Fi network, without waiting for "Try again".
             handler.post {
@@ -156,6 +157,7 @@ class MainActivity : Activity() {
                 healthRunning = false
                 if (isFinishing || isDestroyed || generation != connectionGeneration.get()) return@runOnUiThread
                 routeMisses = if (ok) 0 else routeMisses + 1
+                if (!ok) DiagnosticLog.record("ROUTE health check missed on ${route.name} ($routeMisses in a row${if (force) ", forced" else ""})")
                 if (!ok && (force || routeMisses >= 3)) {
                     DiagnosticLog.failure("${route.name} health check failed")
                     routeMisses = 0
@@ -179,7 +181,7 @@ class MainActivity : Activity() {
     private var backCallback: android.window.OnBackInvokedCallback? = null
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        DiagnosticLog.record("Galaxy opened ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        DiagnosticLog.record("Galaxy opened v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         if (Build.VERSION.SDK_INT >= 33) backCallback = android.window.OnBackInvokedCallback { navigateBack() }.also { onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, it) }
         if (intent.getBooleanExtra("demo", false)) { showDemo(); return }
         share = intent.getStringExtra("share")?.take(8192)
@@ -216,7 +218,13 @@ class MainActivity : Activity() {
         connect(Networks.localOrigin(intent.getStringExtra(AppDistribution.ORIGIN_EXTRA) ?: ""))
     }
     /** Invalidates every older async result before a new route is allowed to win. */
+    private var routeOpenedAt = 0L
+    private var previousRoute: Route? = null
     private fun supersedeConnection(): Int {
+        activeRoute?.let {
+            previousRoute = it
+            DiagnosticLog.record("ROUTE closing ${it.name} after ${(android.os.SystemClock.elapsedRealtime() - routeOpenedAt) / 1000}s")
+        }
         DiagnosticLog.beginConnection()
         remotePairingFlow?.cancel(); remotePairingFlow = null
         web?.url?.substringAfter('#', "")?.takeIf { it.startsWith("/") && it.length <= 4096 }?.let { routeHash = it }
@@ -509,6 +517,7 @@ class MainActivity : Activity() {
     }
     private fun disconnected(): ConnectScreen {
         supersedeConnection()
+        DiagnosticLog.record("ROUTE disconnected; showing the connect screen")
         DiagnosticLog.connectionStatus = "Disconnected; waiting for a connection"
         screen = null
         return connectScreen().apply {
@@ -586,6 +595,14 @@ class MainActivity : Activity() {
         DiagnosticLog.activeConnection = route.name
         DiagnosticLog.connectionStatus = if (waitForPage) "${route.name}: connected; loading Galaxy" else "${route.name}: connected"
         DiagnosticLog.record("${route.name} connection opened")
+        val left = previousRoute
+        DiagnosticLog.record("ROUTE now ${route.name}" + when {
+            left == null -> " (no earlier connection this session)"
+            left == route -> " (reconnected)"
+            RoutePlanner.better(route, left, routeOrder()) -> " (UPGRADE from ${left.name})"
+            else -> " (DOWNGRADE from ${left.name})"
+        } + "; mode=${prefs.getString("transport", "auto")}, order=${routeOrder().joinToString(",")}")
+        routeOpenedAt = android.os.SystemClock.elapsedRealtime()
         routeDetails[route] = "Connected"
         // A WebView must own focus or taps on its text fields never raise the keyboard.
         view.isFocusable = true; view.isFocusableInTouchMode = true
@@ -827,8 +844,8 @@ class MainActivity : Activity() {
     private fun connections() {
         demoSession?.let { it.options(); return }
         ConnectionSheet(this, Transport.of(prefs.getString("transport", "auto")), routeOrder().map { Transport.of(it) })
-            .onOrder { order -> prefs.edit().putString("routeOrder", order.joinToString(",") { it.key }).apply() }
-            .onTransport { prefs.edit().putString("transport", it.key).apply(); connect() }
+            .onOrder { order -> DiagnosticLog.record("SETTING automatic order -> ${order.joinToString(",") { it.key }}"); prefs.edit().putString("routeOrder", order.joinToString(",") { it.key }).apply() }
+            .onTransport { DiagnosticLog.record("SETTING connection mode -> ${it.key}"); prefs.edit().putString("transport", it.key).apply(); connect() }
             .group("Automatic LAN search") {
                 action("Preferred Wi-Fi", if (prefs.getBoolean(PreferredWifi.ENABLED, false)) "Search saved networks only" else "Search any Wi-Fi network") { preferredWifiSettings() }
             }
@@ -1117,6 +1134,7 @@ class MainActivity : Activity() {
         val next = RoutePlanner.next(after, prefs.getString("transport", "auto") ?: "auto",
             if (prefs.getString("transport", "auto") == "auto") automaticWifiAllowed() else Networks.wifi(this, false) != null,
             internet, tunnel.load() != null, pairing.load() != null && !pairing.stale(), routeOrder())
+        DiagnosticLog.record("ROUTE fallback after ${after?.name ?: "start"}: next=${next?.name ?: "none"} (internet verified=$internet, remote key=${tunnel.load() != null}, Bluetooth paired=${pairing.load() != null && !pairing.stale()})")
         when (next) {
             Route.HOME_NETWORK -> if (after == null) return false else connect(skipOrder = true)
             Route.TUNNEL -> connectTunnel(promptForKey = true)
@@ -1135,15 +1153,17 @@ class MainActivity : Activity() {
             if (prefs.getString("transport", "auto") != "auto") return@postDelayed
             val order = routeOrder()
             val lan = Networks.commaLan(this)?.takeIf { automaticWifiAllowed() && RoutePlanner.better(Route.HOME_NETWORK, current, order) }
+            DiagnosticLog.record("UPGRADE check from ${current.name}: known LAN address=${lan != null}, Wi-Fi allowed=${automaticWifiAllowed()}, LAN better=${RoutePlanner.better(Route.HOME_NETWORK, current, order)}")
             if (lan == null && automaticWifiAllowed() && RoutePlanner.better(Route.HOME_NETWORK, current, order)) Networks.wifi(this, false)?.let { wifi ->
                 val search = LanDiscovery(this, wifi.first, 3000L) { hosts, _ ->
                     upgradeDiscovery = null
-                    if (hosts.isEmpty() || generation != connectionGeneration.get()) return@LanDiscovery
+                    if (hosts.isEmpty() || generation != connectionGeneration.get()) { if (hosts.isEmpty()) DiagnosticLog.record("UPGRADE: LAN search found no StarPilot"); return@LanDiscovery }
                     // Discovery also reports addresses that may not be reachable from here (another interface or
                     // VLAN). Connecting drops the current link first, so only switch to one that answers.
                     val cookies = hosts.associateWith { CookieManager.getInstance().getCookie(it) }
                     Thread {
                         val reachable = hosts.firstOrNull { host -> runCatching { GalaxyProbe.reachable(wifi.first, host, cookies[host]) {} }.getOrDefault(false) }
+                        DiagnosticLog.record("UPGRADE: ${hosts.size} LAN address(es) found, reachable=${reachable != null}")
                         runOnUiThread {
                             if (reachable != null && generation == connectionGeneration.get() && prefs.getString("transport", "auto") == "auto" && automaticWifiAllowed() && Networks.wifi(this, false)?.first == wifi.first) connect(reachable)
                         }
@@ -1156,6 +1176,7 @@ class MainActivity : Activity() {
             Thread {
                 val lanOk = lan != null && GalaxyProbe.reachable(lan.first, lan.second, cookie) {}
                 val remote = if (!lanOk && current == Route.BLUETOOTH && credential != null && RoutePlanner.better(Route.TUNNEL, current, order)) TunnelProbe.check(this, credential) else null
+                DiagnosticLog.record("UPGRADE probe from ${current.name}: LAN answered=$lanOk" + (remote?.let { ", remote=${it.name}" } ?: ""))
                 runOnUiThread {
                     if (generation != connectionGeneration.get() || prefs.getString("transport", "auto") != "auto") return@runOnUiThread
                     if (lanOk && automaticWifiAllowed() && Networks.wifi(this, false)?.first == lan?.first) connect(lan!!.second)
@@ -1585,7 +1606,7 @@ class MainActivity : Activity() {
                     return@Thread
                 }
                 if (pairCancelled) return@Thread
-                val transport = BleTransport(this, null)
+                val transport = BleTransport(this, null).apply { purpose = "pairing" }
                 pairTransport = transport
                 transport.onPhase = { text ->
                     showPairProgress(text, if (text.startsWith("Pairing:")) 3 else 2)
@@ -1737,7 +1758,7 @@ class MainActivity : Activity() {
                     return@Thread
                 }
                 if (pairCancelled) return@Thread
-                val transport = BleTransport(this, null)
+                val transport = BleTransport(this, null).apply { purpose = "pairing" }
                 pairTransport = transport
                 transport.onPhase = { text -> showPairProgress(text, if (text.startsWith("Pairing:")) 3 else 2) }
                 try {
@@ -1867,6 +1888,7 @@ class MainActivity : Activity() {
         if (enabled) message("Sharing phone internet. Join StarPilot's Galaxy Wi-Fi; StarPilot accepts it automatically and a notification with Stop shows while it's active.")
     }
     private fun applyPhoneInternet(enabled: Boolean) {
+        DiagnosticLog.record("SETTING phone internet sharing -> ${if (enabled) "on" else "off"}")
         prefs.edit().putBoolean("enabled", enabled).apply()
         if (enabled) startForegroundService(Intent(this, UplinkService::class.java))
         else stopService(Intent(this, UplinkService::class.java))
@@ -1878,6 +1900,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Cancel", null).show()
             return
         }
+        DiagnosticLog.record("SETTING phone GPS sharing -> ${if (enabled) "on" else "off"} requested")
         if (!enabled) { prefs.edit().putBoolean("phoneGps", false).apply(); stopService(Intent(this, PhoneGpsService::class.java)); return }
         val missing = phoneGpsPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) { requestFeaturePermissions(missing.toTypedArray(), 4, "Precise location"); return }

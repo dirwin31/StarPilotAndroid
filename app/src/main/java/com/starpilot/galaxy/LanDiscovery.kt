@@ -61,7 +61,7 @@ class LanDiscovery(context: Context, network: Network, private val timeoutMs: Lo
         override fun onDiscoveryStarted(type: String) {}
         override fun onDiscoveryStopped(type: String) {}
         override fun onStartDiscoveryFailed(type: String, code: Int) { handler.post {
-            if (active) { discoveryRequested = false; finish("LAN discovery could not start (Android error $code).") }
+            if (active) { DiagnosticLog.failure("LAN search could not start: Android error $code"); discoveryRequested = false; finish("LAN discovery could not start (Android error $code).") }
         } }
         override fun onStopDiscoveryFailed(type: String, code: Int) { Log.w("GalaxyLAN", "Stop discovery failed: $code") }
         override fun onServiceLost(info: NsdServiceInfo) {}
@@ -70,6 +70,7 @@ class LanDiscovery(context: Context, network: Network, private val timeoutMs: Lo
             if (active && info.serviceName !in found && queued.add(sighting)) {
                 handler.removeCallbacks(settle)
                 pending.addLast(info)
+                DiagnosticLog.record("LAN search: StarPilot advertised (${queued.size} seen)")
                 resolveNext()
             }
         } }
@@ -87,8 +88,10 @@ class LanDiscovery(context: Context, network: Network, private val timeoutMs: Lo
             else nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, listener)
             discoveryRequested = true
             handler.postDelayed(timeout, timeoutMs)
+            DiagnosticLog.record("LAN search started (timeout ${timeoutMs / 1000}s)")
         } catch (error: RuntimeException) {
             Log.w("GalaxyLAN", "Discovery failed", error)
+            DiagnosticLog.failure("LAN search could not start: ${error.javaClass.simpleName}")
             finish("LAN discovery could not start. Check Wi-Fi and local network access.")
         }
     }
@@ -102,6 +105,7 @@ class LanDiscovery(context: Context, network: Network, private val timeoutMs: Lo
                 if (active && resolving === this) {
                     lastError = "StarPilot was advertised, but its LAN address could not be resolved (Android error $code)."
                     Log.w("GalaxyLAN", "Resolve failed: $code")
+                    DiagnosticLog.record("LAN search: address lookup failed, Android error $code")
                     resolving = null; resolveNext()
                 }
             } }
@@ -114,6 +118,7 @@ class LanDiscovery(context: Context, network: Network, private val timeoutMs: Lo
                     // An on-subnet address replaces whatever an earlier sighting on another interface gave.
                     if (local != null) { if (found.add(info.serviceName)) hosts[info.serviceName] = local }
                     else if (info.serviceName !in hosts) origin(candidates)?.let { hosts[info.serviceName] = it }
+                    DiagnosticLog.record("LAN search: resolved ${candidates.size} IPv4 address(es), on this Wi-Fi's subnet=${local != null}")
                     resolving = null; resolveNext(); settleIfReady()
                 }
             } }
@@ -140,6 +145,7 @@ class LanDiscovery(context: Context, network: Network, private val timeoutMs: Lo
     private fun finish(error: String?) {
         if (!active) return
         val result = hosts.values.distinct()
+        DiagnosticLog.record("LAN search finished: ${result.size} StarPilot found" + if (error != null && result.isEmpty()) "; $error" else "")
         close()
         complete(result, error)
     }

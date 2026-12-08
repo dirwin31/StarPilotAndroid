@@ -20,14 +20,17 @@ class CommaSender(context: Context) {
     fun share(text: String): CommaNavigation.Outcome {
         var reason: String? = null
         val routes = listOf<() -> CommaNavigation.Api?>({ BleTransport.active?.takeIf { it.open }?.let(::BluetoothApi) }, ::lan, ::tunnel, ::bluetooth)
-        for (route in routes) {
+        val names = listOf("open Bluetooth", "local network", "remote", "new Bluetooth")
+        for ((index, route) in routes.withIndex()) {
             val api = try { route() } catch (_: Exception) { null } ?: continue
             try {
-                return CommaNavigation.share(api, text)
+                return CommaNavigation.share(api, text).also { DiagnosticLog.record("SHARE destination sent over ${names[index]}: ${it.javaClass.simpleName}") }
             } catch (error: Exception) {
+                DiagnosticLog.record("SHARE over ${names[index]} failed: ${error.javaClass.simpleName}")
                 if (api is HttpApi && api.tunnel && error is CommaNavigation.SignIn) reason = "Pair the Remote route again"
             } finally { (api as? BluetoothApi)?.takeIf { it.own }?.transport?.close() }
         }
+        DiagnosticLog.record("SHARE destination not delivered: no route reached StarPilot")
         throw IOException(reason ?: UNREACHABLE)
     }
 
@@ -47,7 +50,7 @@ class CommaSender(context: Context) {
         if (context.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter?.isEnabled != true) return null
         val key = pairing.load() ?: return null
         val address = pairing.deviceAddress() ?: return null
-        val transport = BleTransport(context, key)
+        val transport = BleTransport(context, key).apply { purpose = "sharing" }
         return try { transport.connect(address); BluetoothApi(transport, own = true) } catch (_: Exception) { transport.close(); null }
     }
 

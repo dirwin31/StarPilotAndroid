@@ -24,6 +24,12 @@ class SocksServer(private val wifi: Inet4Address, private val cellular: Cellular
     private val pool = Executors.newCachedThreadPool()
     private val server = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(wifi, listenPort), 24) }
     val port: Int get() = server.localPort
+    /** Connection counts for diagnostics; never which hosts were reached. */
+    val active = java.util.concurrent.atomic.AtomicInteger()
+    val opened = java.util.concurrent.atomic.AtomicInteger()
+    val failed = java.util.concurrent.atomic.AtomicInteger()
+    val blocked = java.util.concurrent.atomic.AtomicInteger()
+    val refused = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var deniedHosts: Set<String> = setOf("commadataci.blob.core.windows.net", "commadata2.blob.core.windows.net", "upload.comma.ai", "logs.comma.ai")
     init {
         resources.add(server)
@@ -31,9 +37,10 @@ class SocksServer(private val wifi: Inet4Address, private val cellular: Cellular
             while (open.get()) {
                 val socket = try { server.accept() } catch (_: Exception) { break }
                 // Only the comma gateway may use this listener, even with credentials.
-                if (socket.inetAddress.hostAddress != gateway || !clients.tryAcquire()) { socket.close(); continue }
+                if (socket.inetAddress.hostAddress != gateway || !clients.tryAcquire()) { refused.incrementAndGet(); socket.close(); continue }
                 resources.add(socket)
-                pool.execute { try { serve(socket) } catch (_: Exception) { } finally { resources.remove(socket); socket.close(); clients.release() } }
+                active.incrementAndGet()
+                pool.execute { try { serve(socket) } catch (_: Exception) { } finally { active.decrementAndGet(); resources.remove(socket); socket.close(); clients.release() } }
             }
         }
     }
@@ -55,7 +62,7 @@ class SocksServer(private val wifi: Inet4Address, private val cellular: Cellular
     private fun resolve(target: Target): InetAddress {
         val host = target.host.lowercase().trimEnd('.')
         require(target.port in 1..65535 && host.length <= 253)
-        require(deniedHosts.none { host == it || host.endsWith(".$it") })
+        if (deniedHosts.any { host == it || host.endsWith(".$it") }) { blocked.incrementAndGet(); throw IllegalArgumentException("Blocked host") }
         return cellular.resolve(host).firstOrNull {
             !it.isAnyLocalAddress && !it.isLoopbackAddress && !it.isLinkLocalAddress && !it.isSiteLocalAddress && !it.isMulticastAddress &&
                 !(it.address.size == 16 && (it.address[0].toInt() and 0xfe) == 0xfc)
@@ -87,7 +94,8 @@ class SocksServer(private val wifi: Inet4Address, private val cellular: Cellular
                 resources.add(remote)
                 try {
                     try { remote.connect(InetSocketAddress(resolve(destination), destination.port), 8000) }
-                    catch (_: Exception) { reply(output, 4); return }
+                    catch (_: Exception) { failed.incrementAndGet(); reply(output, 4); return }
+                    opened.incrementAndGet()
                     reply(output, 0)
                     client.soTimeout = 120000; remote.soTimeout = 120000
                     val upstream = pool.submit { pump(client, remote) }

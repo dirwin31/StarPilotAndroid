@@ -22,6 +22,8 @@ import android.widget.*
 import java.util.UUID
 
 /** Native reporting surface. OAuth always runs in the external browser, outside the Galaxy WebView. */
+private const val PREVIEW_CHARS = 40_000
+
 class DiscordReportActivity : Activity() {
     companion object {
         // Serialize token rotation and submissions across activities, including a closed screen's work.
@@ -268,7 +270,11 @@ class DiscordReportActivity : Activity() {
     private fun preview(pending: DiscordReportStore.Pending, send: (() -> Unit)?) {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8))
-            addView(text("Public description:\n${pending.report.description}\n\nPrivate diagnostics:\n${pending.report.logs}").apply { setTextIsSelectable(true) })
+            // A full log is too long for one text view; show the summary and the newest events. The whole log is still sent.
+            val logs = pending.report.logs
+            val shown = if (logs.length <= PREVIEW_CHARS) logs else logs.substringBefore("Recent events:") + "Recent events (newest ${PREVIEW_CHARS / 1000}k characters shown of ${logs.length / 1000}k; all are sent):\n" +
+                logs.takeLast(PREVIEW_CHARS).substringAfter('\n')
+            addView(text("Public description:\n${pending.report.description}\n\nPrivate diagnostics:\n$shown").apply { setTextIsSelectable(true) })
         }
         AlertDialog.Builder(this).setTitle("Review report")
             .setView(ScrollView(this).apply { addView(content) })

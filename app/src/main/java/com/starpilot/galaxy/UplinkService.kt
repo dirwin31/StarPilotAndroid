@@ -27,14 +27,32 @@ class UplinkService : Service() {
     private val counterLock = Any()
     private var username = ""
     private var password = ""
+    private var state = ""
+    private var summaryAt = 0L
+    private var lastCounts = listOf(0, 0, 0, 0)
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { cellular = network }
-        override fun onLost(network: Network) { if (cellular == network) cellular = null }
+        override fun onAvailable(network: Network) { cellular = network; DiagnosticLog.record("SOCKS mobile data available") }
+        override fun onLost(network: Network) { if (cellular == network) { cellular = null; DiagnosticLog.record("SOCKS mobile data lost") } }
+    }
+    /** Logs the sharing state only when it changes. */
+    private fun state(value: String) { if (value != state) { state = value; DiagnosticLog.record("SOCKS $value") } }
+    private fun summary() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - summaryAt < 60_000L) return
+        summaryAt = now
+        val server = socks ?: return
+        val counts = listOf(server.opened.get(), server.failed.get(), server.blocked.get(), server.refused.get())
+        if (counts == lastCounts && server.active.get() == 0) return
+        val delta = counts.zip(lastCounts) { a, b -> a - b }
+        lastCounts = counts
+        DiagnosticLog.record("SOCKS last minute: ${server.active.get()} open now, +${delta[0]} connected, +${delta[1]} failed, " +
+            "+${delta[2]} blocked uploads, +${delta[3]} refused callers, %.1f MB today".format(synchronized(counterLock) { bytes } / 1048576.0))
     }
     override fun onCreate() {
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(Notifications.UPLINK_CHANNEL, "Phone internet", NotificationManager.IMPORTANCE_LOW))
         startForeground(Notifications.UPLINK, notification("Waiting for Galaxy Wi-Fi and mobile data"))
+        DiagnosticLog.record("SOCKS phone internet sharing started")
         bytes = prefs.getLong("bytes", 0); day = prefs.getString("day", "")!!
         Networks.manager(this).requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), callback)
@@ -83,13 +101,18 @@ class UplinkService : Service() {
             if (wifi != null && !onHotspot) PendingShare.deliver(this)
             onHotspot = wifi != null
             val cell = cellular
-            if (wifi == null || cell == null || Networks.manager(this).getNetworkCapabilities(cell)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) { reset(); update("Waiting for Galaxy Wi-Fi and mobile data"); return }
+            if (wifi == null || cell == null || Networks.manager(this).getNetworkCapabilities(cell)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) {
+                state(when { wifi == null -> "waiting: phone is not on Galaxy Wi-Fi"; cell == null -> "waiting: no mobile data network"; else -> "waiting: mobile data has no working internet" })
+                reset(); update("Waiting for Galaxy Wi-Fi and mobile data"); return
+            }
             val current = "${wifi.first}:${wifi.second.hostAddress}:$cell"
             synchronized(sessionLock) {
                 if (stopped) return
                 if (identity != current) {
                     reset(); username = secret(); password = secret()
                     socks = SocksServer(wifi.second, AndroidCellularTransport(cell), username, password, ::count); identity = current
+                    lastCounts = listOf(0, 0, 0, 0)
+                    DiagnosticLog.record("SOCKS proxy listening on Galaxy Wi-Fi")
                 }
             }
             // Refresh the short-lived LAN session every heartbeat, independent of WebView cookies.
@@ -103,9 +126,12 @@ class UplinkService : Service() {
                 .put("pass", password).put("protocol", Networks.PROTOCOL).put("version", BuildConfig.VERSION_NAME).put("bytes", used))
             val deny = response.getJSONArray("uploadDenyHosts")
             socks?.deniedHosts = (0 until deny.length()).map { deny.getString(it).lowercase() }.toSet()
-            if (!response.getBoolean("enabled")) { reset(); update("Enable phone internet in Galaxy"); return }
+            if (!response.getBoolean("enabled")) { state("waiting: phone internet is turned off in Galaxy on StarPilot"); reset(); update("Enable phone internet in Galaxy"); return }
+            state(if (response.optBoolean("active")) "StarPilot is using phone mobile data" else "ready; StarPilot is not using it right now")
+            summary()
             update((if (response.optBoolean("active")) "Sharing mobile data with StarPilot" else "Phone internet ready") + " · %.1f MB today".format(used / 1048576.0))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            state("lost contact with Galaxy: ${e.javaClass.simpleName}")
             // Keep the SOCKS listener and credentials: the comma still routes to them until its lease expires.
             synchronized(sessionLock) { cookie = "" }
             update("Reconnecting to Galaxy…")
@@ -114,6 +140,7 @@ class UplinkService : Service() {
     private fun update(text: String) { if (stopped) return; getSystemService(NotificationManager::class.java).notify(Notifications.UPLINK, notification(text)) }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
+        DiagnosticLog.record("SOCKS phone internet sharing stopped")
         stopped = true
         executor.shutdownNow()
         Networks.manager(this).unregisterNetworkCallback(callback)

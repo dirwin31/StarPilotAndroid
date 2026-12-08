@@ -26,9 +26,16 @@ private class ResponseTimeout : IOException("Bluetooth response timed out. Check
 class BleTransport(context: Context, private val key: ByteArray?, private val hello: JSONObject? = null) : Closeable {
     /** Reports what the connection is doing, so a slow pairing shows where it waits. */
     @Volatile var onPhase: (String) -> Unit = {}
+    /** Who opened this link (app screen, phone GPS, sharing, Android Auto), so the log tells overlapping links apart. */
+    @Volatile var purpose = "app"
+    /** Last link strength read from comma, in dBm. */
+    @Volatile var lastRssi: Int? = null
+        private set
+    @Volatile private var rssiLatch: java.util.concurrent.CountDownLatch? = null
+    @Volatile private var openedAt = 0L
     private fun phase(message: String) {
         DiagnosticLog.bluetoothPhase = message
-        DiagnosticLog.record("BLE: $message")
+        DiagnosticLog.record("BLE[$purpose]: $message")
         onPhase(message)
     }
     private val context: Context = context.applicationContext
@@ -58,7 +65,8 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, state: Int) {
             linkConnected = !closed && status == BluetoothGatt.GATT_SUCCESS && state == BluetoothProfile.STATE_CONNECTED
-            DiagnosticLog.record("BLE GATT connection state=$state status=$status expectedClose=$closed")
+            DiagnosticLog.record("BLE[$purpose] GATT connection state=$state status=$status expectedClose=$closed" +
+                if (openedAt > 0 && state == BluetoothProfile.STATE_DISCONNECTED) " after ${(android.os.SystemClock.elapsedRealtime() - openedAt) / 1000}s open" else "")
             if (!closed && (status != BluetoothGatt.GATT_SUCCESS || state == BluetoothProfile.STATE_DISCONNECTED))
                 DiagnosticLog.failure("BLE link disconnected: state=$state GATT status=$status")
             events.offer(Event(if (state == BluetoothProfile.STATE_CONNECTED) "connect" else "disconnect", status))
@@ -78,6 +86,10 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             events.offer(Event("read", status, value.copyOf()))
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) { events.offer(Event("write", status)) }
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) { lastRssi = rssi; DiagnosticMonitor.signal("Bluetooth (Galaxy link)", rssi) }
+            rssiLatch?.countDown()
+        }
     }
     private fun await(kind: String, seconds: Long = 12): ByteArray {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
@@ -128,7 +140,7 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
         }
     }
     private fun connectOnce(preferredAddress: String?): String {
-        DiagnosticLog.record("BLE connect: rememberedDevice=${preferredAddress != null}")
+        DiagnosticLog.record("BLE[$purpose] connect: rememberedDevice=${preferredAddress != null}")
         val device = try { linkUp(preferredAddress) } catch (e: GattDenied) {
             throw PairingNotRecognized("StarPilot has no paired phone matching this one")
         }
@@ -144,6 +156,8 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
                 throw IOException("Galaxy Bluetooth authentication failed")
             }
             phase("App pairing authenticated")
+            openedAt = android.os.SystemClock.elapsedRealtime()
+            readSignal()
             val previous = active
             active = this
             if (previous !== this) previous?.close()
@@ -255,7 +269,20 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             close(); throw e
         }
     }
+    /**
+     * Reads link strength between requests. Holds this transport's lock and waits for the answer, because Android
+     * refuses a GATT write while a strength read is still outstanding.
+     */
+    @Synchronized fun readSignal() {
+        if (closed || !linkConnected) return
+        val latch = java.util.concurrent.CountDownLatch(1)
+        rssiLatch = latch
+        try { if (runCatching { gatt?.readRemoteRssi() }.getOrNull() == true) latch.await(1500, TimeUnit.MILLISECONDS) }
+        finally { rssiLatch = null }
+    }
     override fun close() {
+        if (!closed) DiagnosticLog.record("BLE[$purpose] closed by app" +
+            if (openedAt > 0) " after ${(android.os.SystemClock.elapsedRealtime() - openedAt) / 1000}s open" + (lastRssi?.let { ", last signal $it dBm" } ?: "") else " before it opened")
         closed = true
         linkConnected = false
         if (active === this) active = null

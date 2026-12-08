@@ -38,6 +38,11 @@ class PhoneGpsService : Service(), LocationListener {
     private var lanRetryAt = 0L
     private var own: BleTransport? = null
     private var status = ""
+    private var via = ""
+    private var loggedVia = ""
+    private var sentCount = 0
+    private var failedCount = 0
+    private var summaryAt = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -47,7 +52,10 @@ class PhoneGpsService : Service(), LocationListener {
             if (Build.VERSION.SDK_INT >= 29) startForeground(Notifications.PHONE_GPS, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) else startForeground(Notifications.PHONE_GPS, first)
             if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) throw SecurityException("Location permission")
             getSystemService(LocationManager::class.java).requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper())
-        } catch (_: Exception) {
+            DiagnosticLog.record("GPS sharing started; phone GPS provider ${if (getSystemService(LocationManager::class.java).isProviderEnabled(LocationManager.GPS_PROVIDER)) "on" else "off"}")
+            summaryAt = SystemClock.elapsedRealtime()
+        } catch (e: Exception) {
+            DiagnosticLog.failure("GPS sharing could not start: ${e.javaClass.simpleName}")
             // Android refuses location in the background after the permission is withdrawn.
             prefs.edit().putBoolean("phoneGps", false).apply(); stopped = true; stopSelf(); return
         }
@@ -59,10 +67,13 @@ class PhoneGpsService : Service(), LocationListener {
         }
         return START_STICKY
     }
-    override fun onLocationChanged(location: Location) { latest = location }
+    override fun onLocationChanged(location: Location) {
+        if (latest == null) DiagnosticLog.record("GPS first fix, accuracy ${location.accuracy.toInt()} m")
+        latest = location
+    }
     @Deprecated("Required before Android 10") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-    override fun onProviderEnabled(provider: String) {}
-    override fun onProviderDisabled(provider: String) {}
+    override fun onProviderEnabled(provider: String) { DiagnosticLog.record("GPS phone location provider $provider turned on") }
+    override fun onProviderDisabled(provider: String) { DiagnosticLog.failure("GPS phone location provider $provider turned off") }
 
     private fun tick() {
         if (stopped) return
@@ -70,8 +81,20 @@ class PhoneGpsService : Service(), LocationListener {
         if (location.elapsedRealtimeNanos == sent) return
         try {
             sent = send()
+            sentCount++
+            if (via != loggedVia) { loggedVia = via; DiagnosticLog.record("GPS sending to StarPilot over $via") }
             update("Sharing GPS with StarPilot")
-        } catch (_: Exception) { update("Waiting for StarPilot or a fresh GPS fix") }
+        } catch (e: Exception) {
+            failedCount++
+            if (loggedVia.isNotEmpty() || failedCount == 1) DiagnosticLog.record("GPS send failed: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(80)}")
+            loggedVia = ""
+            update("Waiting for StarPilot or a fresh GPS fix")
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - summaryAt >= 5 * 60_000L) {
+            DiagnosticLog.record("GPS last 5 min: sent $sentCount, failed $failedCount, accuracy ${latest?.accuracy?.toInt() ?: -1} m, route ${loggedVia.ifEmpty { "none" }}")
+            summaryAt = now; sentCount = 0; failedCount = 0
+        }
     }
     // Build from the newest measurement after waiting for a connection/transport lock.
     private fun latestBody(): Pair<Long, ByteArray> {
@@ -87,9 +110,10 @@ class PhoneGpsService : Service(), LocationListener {
     }
     private fun send(): Long {
         val ble = BleTransport.active?.takeIf { it.open }
-        if (ble != null) resetBluetoothBackoff() else lan()?.let { return it }
+        if (ble != null) resetBluetoothBackoff() else lan()?.let { via = "local network"; return it }
         try {
             val transport = ble ?: bluetooth() ?: error("StarPilot unavailable")
+            via = if (transport === own) "Bluetooth (GPS-owned link)" else "Bluetooth (shared link, opened by ${transport.purpose})"
             // request() uses the same monitor; no other request can queue between
             // dating the latest fix and starting its Bluetooth transmission.
             return synchronized(transport) {
@@ -101,7 +125,7 @@ class PhoneGpsService : Service(), LocationListener {
             }
         } catch (error: Exception) {
             // A failed Bluetooth delivery must not block an available local link.
-            lan()?.let { return it }
+            lan()?.let { via = "local network"; return it }
             throw error
         }
     }
@@ -110,7 +134,10 @@ class PhoneGpsService : Service(), LocationListener {
         val now = SystemClock.elapsedRealtime()
         if (now < lanRetryAt) return null
         val (network, origin) = Networks.commaLan(this) ?: return null
-        return try { post(network, origin).also { resetBluetoothBackoff() } } catch (_: IOException) { lanRetryAt = now + PhoneGps.LAN_RETRY_MS; null }
+        return try { post(network, origin).also { resetBluetoothBackoff() } } catch (e: IOException) {
+            DiagnosticLog.record("GPS local network send failed (${e.javaClass.simpleName}); retrying it in ${PhoneGps.LAN_RETRY_MS / 1000}s")
+            lanRetryAt = now + PhoneGps.LAN_RETRY_MS; null
+        }
     }
     private fun resetBluetoothBackoff() { bluetoothDelay = PhoneGps.BLUETOOTH_RETRY_MIN_MS; nextBluetoothAt = 0L }
     /** Opens Bluetooth only when no other part of the app holds or is opening the connection; failures back off up to 5 min. */
@@ -122,7 +149,7 @@ class PhoneGpsService : Service(), LocationListener {
         val key = pairing.load() ?: return null
         val address = pairing.deviceAddress() ?: return null
         DiagnosticLog.record("Phone GPS: opening Bluetooth to send location")
-        val transport = BleTransport(this, key)
+        val transport = BleTransport(this, key).apply { purpose = "phone GPS" }
         return try {
             transport.connect(address); own = transport; resetBluetoothBackoff(); transport
         } catch (_: Exception) {
@@ -171,6 +198,7 @@ class PhoneGpsService : Service(), LocationListener {
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
+        DiagnosticLog.record("GPS sharing stopped")
         stopped = true
         executor.shutdownNow()
         getSystemService(LocationManager::class.java).removeUpdates(this)

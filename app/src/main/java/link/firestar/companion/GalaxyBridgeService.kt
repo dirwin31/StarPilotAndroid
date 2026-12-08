@@ -75,6 +75,7 @@ class GalaxyBridgeService : Service() {
         override fun handleMessage(message: Message) {
             val uid = message.sendingUid
             if (!trustedUid(this@GalaxyBridgeService, uid)) {
+                com.starpilot.galaxy.DiagnosticLog.record("AA request refused: caller is not the trusted Android Auto companion")
                 reply(message, Bundle().apply { putString("error", "Android Auto companion is not authorized") })
                 return
             }
@@ -86,7 +87,12 @@ class GalaxyBridgeService : Service() {
                     val id = message.arg1
                     val input = Bundle(message.data)
                     worker.execute {
-                        val output = runCatching { handleRequest(input) }.getOrElse { failure ->
+                        val started = SystemClock.elapsedRealtime()
+                        val label = "${input.getString("method").orEmpty().take(8)} ${input.getString("path").orEmpty().substringBefore('?').take(80)}"
+                        val output = runCatching { handleRequest(input) }.onSuccess {
+                            com.starpilot.galaxy.DiagnosticLog.record("AA $label via $lastTransport: ok in ${SystemClock.elapsedRealtime() - started} ms")
+                        }.getOrElse { failure ->
+                            com.starpilot.galaxy.DiagnosticLog.record("AA $label failed after ${SystemClock.elapsedRealtime() - started} ms: ${failure.javaClass.simpleName}")
                             Bundle().apply { putString("error", failure.message?.take(180) ?: "Galaxy request failed") }
                         }
                         runCatching { receiver?.send(Message.obtain(null, REQUEST).apply { arg1 = id; data = output }) }
@@ -102,8 +108,8 @@ class GalaxyBridgeService : Service() {
     }
 
     override fun onCreate() { super.onCreate(); instance = this }
-    override fun onBind(intent: Intent?): IBinder = messenger.binder
-    override fun onUnbind(intent: Intent?): Boolean { lastSeen = 0L; return false }
+    override fun onBind(intent: Intent?): IBinder { com.starpilot.galaxy.DiagnosticLog.record("AA companion connected to the phone bridge"); return messenger.binder }
+    override fun onUnbind(intent: Intent?): Boolean { com.starpilot.galaxy.DiagnosticLog.record("AA companion disconnected from the phone bridge"); lastSeen = 0L; return false }
     override fun onDestroy() {
         instance = null
         worker.shutdownNow()
@@ -187,7 +193,7 @@ class GalaxyBridgeService : Service() {
                     throw IOException("Allow Nearby devices in Galaxy on your phone")
                 val pairing = PairingStore(this)
                 val key = pairing.load()?.takeUnless { pairing.stale() } ?: throw IOException("Connect Galaxy on your phone")
-                BleTransport(this, key, JSONObject().put("name", "Android phone")).also {
+                BleTransport(this, key, JSONObject().put("name", "Android phone")).apply { purpose = "Android Auto" }.also {
                     try { pairing.rememberDevice(it.connect(pairing.deviceAddress())); ownedBluetooth = it }
                     catch (failure: Exception) { it.close(); throw failure }
                 }

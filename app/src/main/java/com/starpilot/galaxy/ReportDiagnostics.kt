@@ -110,7 +110,9 @@ object ReportDiagnostics {
             "Phone GPS sharing enabled" to PhoneGpsService.enabled(prefs).toString(),
             "Location permission" to permission(Manifest.permission.ACCESS_FINE_LOCATION),
             "Sentry alerts enabled" to prefs.getBoolean("sentryPushEnabled", false).toString(),
-            "Notifications permission" to if (Build.VERSION.SDK_INT >= 33) permission(Manifest.permission.POST_NOTIFICATIONS) else "Not required on this Android version"
-        ).apply { putAll(permissions(context)) }, now)
+            "Notifications permission" to if (Build.VERSION.SDK_INT >= 33) permission(Manifest.permission.POST_NOTIFICATIONS) else "Not required on this Android version",
+            "Phone internet sharing (SOCKS) enabled" to prefs.getBoolean("enabled", false).toString(),
+            "Android Auto bridge" to runCatching { link.firestar.companion.GalaxyBridgeService.status(context) }.getOrDefault("Unavailable"),
+        ).apply { putAll(runCatching { DiagnosticMonitor.readings(context) }.getOrDefault(emptyMap())); putAll(permissions(context)) }, now)
     }
 }
