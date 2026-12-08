@@ -7,6 +7,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name="com.starpilot.auto.QuickTogglePickerActivity" android:exported="false" android:label="@string/quick_heading" />
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
         <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1" />
         <meta-data android:name="androidx.car.app.theme" android:resource="@style/CarAppTheme" />

@@ -20,6 +20,15 @@
     <string name="enter_test_mode">Enable Test Mode</string>
     <string name="exit_test_mode">Exit Test Mode</string>
     <string name="review_car_hint">Connect your phone to Android Auto to open Galaxy: AA on your dashboard.</string>
+    <string name="quick_heading">Quick toggles</string>
+    <string name="quick_empty">Pick up to 6 On/Off settings to show as one-tap tiles in Android Auto.</string>
+    <string name="quick_choose">Choose quick toggles</string>
+    <string name="quick_picker_intro">Choose up to %1$d settings. They appear as tiles on the Quick tab in Android Auto, in the order you pick them.</string>
+    <string name="quick_loading">Loading settings from Galaxy…</string>
+    <string name="quick_loading_page">Loading %1$s…</string>
+    <string name="quick_none_found">No On/Off settings were found. Check that Galaxy is connected to StarPilot.</string>
+    <string name="quick_missing">Not found right now</string>
+    <string name="quick_limit">You can choose up to %1$d quick toggles</string>
     <string name="connections_title">Connections</string>
     <string name="close_connections">Close connections</string>
     <string name="permission_settings_note">Android manages these permissions. Turning an allowed permission off opens App settings. Phone GPS sharing and Sentry alerts are controlled separately.</string>

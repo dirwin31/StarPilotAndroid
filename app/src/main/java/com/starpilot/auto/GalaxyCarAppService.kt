@@ -1,5 +1,6 @@
 package com.starpilot.auto
 
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
@@ -8,10 +9,13 @@ import androidx.car.app.CarContext
 import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.Session
+import androidx.car.app.constraints.ConstraintManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.car.app.model.Action
 import androidx.car.app.model.CarIcon
+import androidx.car.app.model.GridItem
+import androidx.car.app.model.GridTemplate
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
@@ -60,7 +64,11 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
     private var loading = false
     private var generation = 0
     private var settingsPage = 0
-    private var activeTab = "home"
+    private var activeTab = if (context.carAppApiLevel >= 6 && QuickToggles.load(context).isNotEmpty()) "quick" else "home"
+    private var quick: List<QuickTile>? = null
+    private var quickError: String? = null
+    private var quickLoading = false
+    private var quickBusy: String? = null
     private var navigation: JSONObject? = null
     private var navigationLoading = false
     private var navigationError: String? = null
@@ -73,7 +81,8 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
                 main.postDelayed(this, 30_000L)
                 return
             }
-            if (!loading) refresh()
+            if (page == "home" && activeTab == "quick") loadQuick()
+            else if (!loading) refresh()
             main.postDelayed(this, 30_000L)
         }
     }
@@ -82,6 +91,7 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
+                    if (showsQuick()) loadQuick()
                     if (liveTelemetry) main.postDelayed(poll, 30_000L)
                     else if (page != "home" && snapshot != null) refresh()
                 }
@@ -99,6 +109,7 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
 
     override fun onGetTemplate(): Template {
         if (page == "home") return homeTemplate()
+        if (page == "quick") return quickTemplate(true)
         val data = snapshot
         if (data == null && error != null) {
             val issue = ItemList.Builder().addItem(connectionRow())
@@ -190,6 +201,7 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
     }
 
     private fun homeTemplate(): Template {
+        if (activeTab == "quick" && carContext.carAppApiLevel >= 6) return tabs(quickTemplate(false))
         val list = ItemList.Builder()
         when (activeTab) {
             "home" -> addOverview(list)
@@ -202,12 +214,18 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
         }
         if (api.isTestMode) list.addItem(row("Exit Test Mode", "Try the Galaxy app connection") { switchMode(false) })
         if (carContext.carAppApiLevel < 6) {
+            list.addItem(row("Quick toggles", "Your favourite switches") { open("quick") })
             list.addItem(row("Device Health", "Model and device status") { open("monitor") })
             list.addItem(row("Toggles", "Galaxy settings by category") { open("sections") })
             return ListTemplate.Builder().setTitle("Galaxy").setHeaderAction(Action.APP_ICON)
                 .setSingleList(list.build()).build()
         }
+        return tabs(ListTemplate.Builder().setSingleList(list.build()).build())
+    }
+
+    private fun tabs(content: Template): Template {
         val tabs = listOf(
+            Triple("quick", "Quick", R.drawable.ic_car_quick),
             Triple("home", "Home", R.drawable.ic_car_overview),
             Triple("monitor", "Device Health", R.drawable.ic_car_temperatures),
             Triple("toggles", "Toggles", R.drawable.ic_car_toggles)
@@ -218,9 +236,10 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
                 activeTab = tabContentId
                 invalidate()
                 if (activeTab == "toggles" && snapshot != null) loadNavigation()
+                if (activeTab == "quick") loadQuick()
             }
         }).setHeaderAction(Action.APP_ICON).setActiveTabContentId(activeTab)
-            .setTabContents(TabContents.Builder(ListTemplate.Builder().setSingleList(list.build()).build()).build())
+            .setTabContents(TabContents.Builder(content).build())
         tabs.forEach { (id, title, icon) ->
             builder.addTab(Tab.Builder().setContentId(id).setTitle(title)
                 .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, icon)).build()).build())
@@ -257,6 +276,130 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
                 "${duration(week?.optDouble("durationSeconds", Double.NaN))} · " +
                 "${displayedReading(week?.optDouble("engagedPercent", Double.NaN), "%")} engaged").build())
     }
+
+    private fun showsQuick() = page == "quick" || page == "home" && activeTab == "quick"
+
+    private fun quickTemplate(standalone: Boolean): Template {
+        val pins = QuickToggles.load(carContext)
+        val tiles = quick
+        if (pins.isEmpty() || tiles == null && quickError != null) {
+            val list = ItemList.Builder()
+            if (pins.isEmpty()) list.addItem(Row.Builder().setTitle("No quick toggles yet")
+                .addText("Choose them in the Galaxy: AA phone app when parked").build())
+            else list.addItem(connectionRow(quickError) { loadQuick() })
+            if (!api.isTestMode && !api.hasCompanionConnection) list.addItem(testModeRow())
+            val template = ListTemplate.Builder().setSingleList(list.build())
+            if (standalone) template.setTitle("Quick toggles").setHeaderAction(Action.BACK)
+            return template.build()
+        }
+        val grid = GridTemplate.Builder()
+        if (standalone) grid.setTitle("Quick toggles").setHeaderAction(Action.BACK)
+        if (tiles == null) return grid.setLoading(true).build()
+        val items = ItemList.Builder()
+        tiles.take(quickLimit()).forEach { tile ->
+            val (title, rest) = QuickToggles.splitLabel(tile.pin.label)
+            val item = GridItem.Builder().setTitle(title)
+            if (quickBusy == tile.pin.key) item.setLoading(true)
+            else {
+                val icon = when {
+                    !tile.enabled -> R.drawable.ic_quick_unavailable
+                    tile.value == "On" -> R.drawable.ic_quick_on
+                    else -> R.drawable.ic_quick_off
+                }
+                item.setText(rest ?: if (tile.enabled) tile.value.orEmpty() else "Unavailable")
+                    .setImage(CarIcon.Builder(IconCompat.createWithResource(carContext, icon)).build(), GridItem.IMAGE_TYPE_LARGE)
+                    .setOnClickListener { flipQuick(tile) }
+            }
+            items.addItem(item.build())
+        }
+        return grid.setSingleList(items.build()).build()
+    }
+
+    private fun quickLimit(): Int = if (carContext.carAppApiLevel >= 2) runCatching {
+        carContext.getCarService(ConstraintManager::class.java)
+            .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_GRID)
+    }.getOrDefault(QuickToggles.MAX_PINS).coerceIn(1, QuickToggles.MAX_PINS) else QuickToggles.MAX_PINS
+
+    private fun loadQuick() {
+        if (quickLoading) return
+        val pins = QuickToggles.load(carContext)
+        if (pins.isEmpty()) {
+            val changed = quick != emptyList<QuickTile>() || quickError != null
+            quick = emptyList()
+            quickError = null
+            if (changed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) invalidate()
+            return
+        }
+        quickLoading = true
+        worker.execute {
+            var failure: Throwable? = null
+            val pages = pins.map { it.page }.distinct().associateWith { id ->
+                runCatching { api.get(settingsPath(id)) }.onFailure { failure = it }.getOrNull()
+            }
+            val tiles = pins.map { pin ->
+                pages[pin.page]?.let { QuickToggles.tile(pin, it) }
+                    ?: QuickTile(pin, null, null, false, false, failure?.message ?: "Galaxy is unavailable")
+            }
+            main.post {
+                if (lifecycle.currentState == Lifecycle.State.DESTROYED) return@post
+                quickLoading = false
+                val before = quick to quickError
+                // Once tiles are showing, keep the grid and show per-tile reasons instead of swapping templates.
+                if (pages.values.all { it == null } && quick == null) {
+                    quickError = failure?.message ?: "Galaxy is unavailable"
+                } else {
+                    quick = tiles
+                    quickError = null
+                }
+                if (showsQuick() && before != (quick to quickError)) invalidate()
+            }
+        }
+    }
+
+    private fun flipQuick(tile: QuickTile) {
+        if (quickBusy != null) return
+        if (!tile.enabled) {
+            CarToast.makeText(carContext, tile.reason, CarToast.LENGTH_LONG).show()
+            loadQuick()
+            return
+        }
+        quickBusy = tile.pin.key
+        invalidate()
+        worker.execute {
+            // Re-read the page so the view token and row index are current, and the change goes from what comma has now.
+            val result = runCatching {
+                val fresh = api.get(settingsPath(tile.pin.page))
+                val now = QuickToggles.tile(tile.pin, fresh)
+                val index = now.index
+                check(now.enabled && index != null) { now.reason }
+                val view = fresh.optString("view")
+                check(view.isNotBlank()) { "Galaxy could not open this setting" }
+                val target = if (now.value == "On") "Off" else "On"
+                if (now.confirm) target to Triple(view, index, target)
+                else {
+                    api.confirm(api.preview(view, index, target).getString("intent"), tile.pin.page)
+                    target to null
+                }
+            }
+            main.post {
+                if (lifecycle.currentState == Lifecycle.State.DESTROYED) return@post
+                quickBusy = null
+                result.onSuccess { (target, confirm) ->
+                    // Show the saved value straight away; the reload below confirms it with comma.
+                    if (confirm == null) quick = quick?.map { if (it.pin.key == tile.pin.key) it.copy(value = target) else it }
+                    if (confirm != null) screenManager.push(GalaxyCarConfirmationScreen(
+                        carContext, api, tile.pin.page, confirm.first, confirm.second, tile.pin.label, confirm.third
+                    ) { loadQuick() })
+                }.onFailure {
+                    CarToast.makeText(carContext, it.message ?: "Galaxy could not save the change", CarToast.LENGTH_LONG).show()
+                }
+                invalidate()
+                loadQuick()
+            }
+        }
+    }
+
+    private fun settingsPath(id: String) = "/api/settings/pages/" + URLEncoder.encode(id, "UTF-8")
 
     private fun distance(meters: Double?, metric: Boolean) =
         displayedReading(meters?.div(if (metric) 1000.0 else 1609.344), if (metric) "km" else "mi")
@@ -424,6 +567,10 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
     }
 
     private fun refresh(showProgress: Boolean = false) {
+        if (page == "quick") {
+            loadQuick()
+            return
+        }
         if (loading) return
         loading = true
         if (showProgress) invalidate()
@@ -557,7 +704,7 @@ private class GalaxyCarConfirmationScreen(
     }
 }
 
-private class CarGalaxyApi(private val context: CarContext) {
+internal class CarGalaxyApi(private val context: Context) {
     val isTestMode: Boolean get() = ReviewMode.isActive(context)
     val hasCompanionConnection: Boolean get() = bridge.isConnected
     private val bridge = GalaxyBridgeClient(context)

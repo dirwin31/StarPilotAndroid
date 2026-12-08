@@ -27,6 +27,7 @@ class ReviewSetupActivity : Activity() {
     private lateinit var openButton: Button
     private lateinit var modeDetail: TextView
     private lateinit var modeButton: Button
+    private lateinit var quickDetail: TextView
     private var checkId = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,9 +85,19 @@ class ReviewSetupActivity : Activity() {
         modeButton = actionButton("", false) {
             ReviewMode.setActive(this, !ReviewMode.isActive(this))
             showMode()
+            showQuick()
         }
         mode.addView(modeButton, fullWidth())
         content.addView(mode, fullWidth().apply { topMargin = dp(16) })
+
+        val quick = card()
+        quick.addView(label(getString(R.string.quick_heading), 18f, 0xFFF3F2F8.toInt()))
+        quickDetail = label("", 14f, 0xFFB9B7CA.toInt()).apply { setPadding(0, dp(10), 0, dp(14)) }
+        quick.addView(quickDetail)
+        quick.addView(actionButton(getString(R.string.quick_choose), false) {
+            startActivity(Intent(this, QuickTogglePickerActivity::class.java))
+        }, fullWidth())
+        content.addView(quick, fullWidth().apply { topMargin = dp(16) })
 
         content.addView(label(getString(R.string.review_car_hint), 14f, 0xFF9D9BB8.toInt()).apply {
             setPadding(0, dp(22), 0, 0)
@@ -102,12 +113,19 @@ class ReviewSetupActivity : Activity() {
     override fun onResume() {
         super.onResume()
         checkConnection()
+        showQuick()
     }
 
     override fun onDestroy() {
         checkId++
         worker.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun showQuick() {
+        val pins = QuickToggles.load(this)
+        quickDetail.text = if (pins.isEmpty()) getString(R.string.quick_empty)
+            else pins.joinToString("\n") { "• " + it.label }
     }
 
     private fun showMode() {
