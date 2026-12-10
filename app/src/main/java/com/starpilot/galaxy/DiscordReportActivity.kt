@@ -220,7 +220,8 @@ class DiscordReportActivity : Activity() {
             var captured: DiscordReportStore.Pending? = null
             task({
                 ReportDiagnostics.refreshSoftware()
-                val report = DiscordReportClient.Report(reference, reportDescription, diagnostics(reference), reportTarget)
+                val comma = ReportDiagnostics.commaConnectionLog()
+                val report = DiscordReportClient.Report(reference, reportDescription, diagnostics(reference) + "\n\n" + comma, reportTarget)
                 captured = DiscordReportStore.Pending(report, credentials.userId, System.currentTimeMillis())
                 ""
             }, {
@@ -270,9 +271,13 @@ class DiscordReportActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8))
             // A full log is too long for one text view; show the summary and the newest events. The whole log is still sent.
-            val logs = pending.report.logs
-            val shown = if (logs.length <= PREVIEW_CHARS) logs else logs.substringBefore("Recent events:") + "Recent events (newest ${PREVIEW_CHARS / 1000}k characters shown of ${logs.length / 1000}k; all are sent):\n" +
-                logs.takeLast(PREVIEW_CHARS).substringAfter('\n')
+            val all = pending.report.logs
+            val split = all.lastIndexOf("\n\n" + ReportDiagnostics.COMMA_LOG_TITLE).takeIf { it >= 0 }
+            val logs = if (split == null) all else all.substring(0, split)
+            val comma = split?.let { all.substring(it).takeIf { section -> section.length < 1000 }
+                ?: ("\n\n" + all.substring(it + 2).lineSequence().first().removeSuffix(":") + " attached, ${(all.length - it) / 1000}k characters; all are sent") }.orEmpty()
+            val shown = (if (logs.length <= PREVIEW_CHARS) logs else logs.substringBefore("Recent events:") + "Recent events (newest ${PREVIEW_CHARS / 1000}k characters shown of ${logs.length / 1000}k; all are sent):\n" +
+                logs.takeLast(PREVIEW_CHARS).substringAfter('\n')) + comma
             addView(text("Public description:\n${pending.report.description}\n\nPrivate diagnostics:\n$shown").apply { setTextIsSelectable(true) })
         }
         AlertDialog.Builder(this).setTitle("Review report")

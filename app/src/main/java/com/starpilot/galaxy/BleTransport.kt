@@ -48,6 +48,8 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             private set
         private val connecting = java.util.concurrent.atomic.AtomicInteger()
         val busy get() = connecting.get() > 0
+        /** The authenticated link another part of the app already holds, once any connection in progress has finished. */
+        fun reusable(): BleTransport? = synchronized(connectionLock) { active?.takeIf { it.linkActive } }
     }
     val open get() = !closed && session.isNotEmpty()
     /** Diagnostics distinguish an authenticated session from a link Android has already disconnected. */
@@ -107,7 +109,7 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
                 throw GattDenied(event.status)
             }
             if (closed || event.kind != kind || event.status != BluetoothGatt.GATT_SUCCESS) {
-                DiagnosticLog.failure("BLE waiting for $kind: received=${event.kind} GATT status=${event.status} closed=$closed")
+                DiagnosticLog.failure("BLE[$purpose] waiting for $kind: received=${event.kind} GATT status=${event.status} closed=$closed")
                 throw IOException("Bluetooth disconnected (${event.kind}, status ${event.status}). Check the result before retrying a change.")
             }
             return event.data
@@ -131,17 +133,20 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
         if (!sent) throw IOException("Bluetooth write unavailable")
         await("write")
     }
-    /** Returns the authenticated device address so the next connection can skip scanning. */
-    @Synchronized fun connect(preferredAddress: String? = null): String {
+    /**
+     * Returns the authenticated device address so the next connection can skip scanning. [connectSeconds] bounds the
+     * direct connect to a remembered device; Android throttles it in the background, Doze and battery saver.
+     */
+    @Synchronized fun connect(preferredAddress: String? = null, connectSeconds: Long = 8): String {
         return synchronized(connectionLock) {
             check(!closed)
             connecting.incrementAndGet()
-            try { connectOnce(preferredAddress) } finally { connecting.decrementAndGet() }
+            try { connectOnce(preferredAddress, connectSeconds) } finally { connecting.decrementAndGet() }
         }
     }
-    private fun connectOnce(preferredAddress: String?): String {
+    private fun connectOnce(preferredAddress: String?, connectSeconds: Long): String {
         DiagnosticLog.record("BLE[$purpose] connect: rememberedDevice=${preferredAddress != null}")
-        val device = try { linkUp(preferredAddress) } catch (e: GattDenied) {
+        val device = try { linkUp(preferredAddress, connectSeconds) } catch (e: GattDenied) {
             throw PairingNotRecognized("StarPilot has no paired phone matching this one")
         }
         try {
@@ -160,13 +165,16 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             readSignal()
             val previous = active
             active = this
-            if (previous !== this) previous?.close()
+            if (previous != null && previous !== this) {
+                DiagnosticLog.record("BLE[$purpose] replaces the open ${previous.purpose} link; comma keeps one session per phone")
+                previous.close()
+            }
             PendingShare.deliver(context)
             return device.address
         } catch (e: Exception) { close(); throw e }
     }
     /** Scans, connects and reads the session challenge; nothing is authenticated yet. */
-    private fun linkUp(preferredAddress: String?): BluetoothDevice {
+    private fun linkUp(preferredAddress: String?, connectSeconds: Long = 8): BluetoothDevice {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: throw IOException("Bluetooth is unavailable")
         if (!adapter.isEnabled) throw IOException("Enable Bluetooth on your phone and StarPilot")
         val remembered = preferredAddress?.let { runCatching { adapter.getRemoteDevice(it) }.getOrNull() }
@@ -191,7 +199,10 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
         phase("Found StarPilot. Connecting…")
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
         try {
-            await("connect", if (remembered != null) 4 else 12)
+            try { await("connect", if (remembered != null) connectSeconds else 12) } catch (e: IOException) {
+                if (!closed && gatt != null) DiagnosticLog.record("BLE[$purpose] connect failed: ${advertising(adapter)}; ${phoneState(adapter)}")
+                throw e
+            }
             phase("Checking StarPilot’s Bluetooth service…")
             if (gatt?.discoverServices() != true) throw IOException("Bluetooth discovery failed")
             await("services")
@@ -205,6 +216,30 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             session = info.drop(1).joinToString("") { "%02x".format(it.toInt() and 255) }
             return device
         } catch (e: Exception) { close(); throw e }
+    }
+    /** Whether comma is advertising right now, so a failed connect tells a silent comma apart from Android holding the connect back. */
+    private fun advertising(adapter: BluetoothAdapter): String = runCatching {
+        val scanner = adapter.bluetoothLeScanner ?: return "scan unavailable"
+        val seen = LinkedBlockingQueue<Int>()
+        val scan = object : ScanCallback() {
+            override fun onScanResult(type: Int, result: ScanResult) { seen.offer(result.rssi) }
+            override fun onScanFailed(code: Int) { seen.offer(Int.MIN_VALUE + code) }
+        }
+        scanner.startScan(listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(uuid("1"))).build()),
+            ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scan)
+        val rssi = try { seen.poll(3, TimeUnit.SECONDS) } finally { scanner.stopScan(scan) }
+        when {
+            rssi == null -> "comma not advertising (3s scan)"
+            rssi < Int.MIN_VALUE + 1000 -> "advertising scan failed (Android code ${rssi - Int.MIN_VALUE})"
+            else -> "comma advertising at $rssi dBm"
+        }
+    }.getOrElse { "advertising scan unavailable (${it.javaClass.simpleName})" }
+    private fun phoneState(adapter: BluetoothAdapter): String {
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        return "app=${if (DiagnosticMonitor.appInForeground) "foreground" else "background"}, " +
+            "Doze=${runCatching { if (power.isDeviceIdleMode) "on" else "off" }.getOrDefault("unknown")}, " +
+            "battery saver=${runCatching { if (power.isPowerSaveMode) "on" else "off" }.getOrDefault("unknown")}, " +
+            "Bluetooth=${if (adapter.isEnabled) "on" else "off"}"
     }
     /** Asks the comma whose pairing window is open for a key. Returns the session challenge and comma's reply. */
     @Synchronized fun claim(body: ByteArray): Pair<ByteArray, ByteArray> {
@@ -265,7 +300,7 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             DiagnosticLog.failure("BLE authenticated reply timed out (${deadlineSeconds}s)")
             throw ResponseTimeout()
         } catch (e: Exception) {
-            DiagnosticLog.record("BLE request failed: ${e.javaClass.simpleName}")
+            DiagnosticLog.record("BLE[$purpose] request failed during ${value.optString("method")} ${value.optString("path").substringBefore('?').take(80)}: ${e.javaClass.simpleName}")
             close(); throw e
         }
     }

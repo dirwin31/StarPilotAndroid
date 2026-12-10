@@ -98,6 +98,31 @@ class ReportDiagnosticsTest {
         assertFalse(log.contains("secret response"))
     }
 
+    @Test fun commaConnectionLogIsUnzippedRedactedAndBounded() {
+        val text = "StarPilot connection capture\nwlan0: http://192.168.1.25:8082\n" + "x".repeat(200_000) + "\nBluetooth bridge: active\nnewest bridge event"
+        val zip = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { it.putNextEntry(java.util.zip.ZipEntry("connection-logs.txt")); it.write(text.toByteArray()) }
+        }.toByteArray()
+        var asked = ""
+        val log = ReportDiagnostics.commaConnectionLog(SentryApi("https://unused.invalid", "", bridge = { path, _ ->
+            asked = path
+            JSONObject().put("schemaVersion", 1).put("text", "short").put("zipBase64", java.util.Base64.getEncoder().encodeToString(zip))
+        }))
+        assertEquals("/api/local-access/capture", asked)
+        assertTrue(log.startsWith(ReportDiagnostics.COMMA_LOG_TITLE))
+        assertTrue(log.contains("StarPilot connection capture") && log.endsWith("newest bridge event"))
+        assertFalse(log.contains("192.168.1.25"))
+        assertTrue(log.length < ReportDiagnostics.COMMA_LOG_CHARS + 500)
+    }
+
+    @Test fun commaConnectionLogNeverFailsTheReport() {
+        assertTrue(ReportDiagnostics.commaConnectionLog(null).contains("not collected"))
+        SentryPush.api = null
+        assertNull(ReportDiagnostics.reportApi())
+        val failed = ReportDiagnostics.commaConnectionLog(SentryApi("https://unused.invalid", "", bridge = { _, _ -> error("offline") }))
+        assertTrue(failed.contains("unavailable (IllegalStateException)"))
+    }
+
     @Test fun permissionInventoryIncludesGrantedDeniedAndFlavorPermissions() {
         val info = android.content.pm.PackageInfo().apply {
             packageName = context.packageName

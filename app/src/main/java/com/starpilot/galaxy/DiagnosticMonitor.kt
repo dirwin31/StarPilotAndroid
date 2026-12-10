@@ -43,7 +43,9 @@ object DiagnosticMonitor {
     private const val SIGNAL_STEP_DB = 6
     private const val SIGNAL_REPEAT_MS = 2 * 60_000L
     private var started = false
-    private var foreground = 0
+    @Volatile private var foreground = 0
+    /** Whether any app screen is visible, for logs that need to know if Android may be holding background work back. */
+    val appInForeground get() = foreground > 0
     private var lastHeartbeat = 0L
     private var lastCellLevel = -1
     private val lastSignal = HashMap<String, Pair<Int, Long>>()

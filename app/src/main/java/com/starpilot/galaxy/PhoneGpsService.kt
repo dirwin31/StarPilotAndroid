@@ -140,7 +140,7 @@ class PhoneGpsService : Service(), LocationListener {
         }
     }
     private fun resetBluetoothBackoff() { bluetoothDelay = PhoneGps.BLUETOOTH_RETRY_MIN_MS; nextBluetoothAt = 0L }
-    /** Opens Bluetooth only when no other part of the app holds or is opening the connection; failures back off up to 5 min. */
+    /** Opens Bluetooth only when no other part of the app holds or is opening the connection; failures back off up to 1 min. */
     private fun bluetooth(): BleTransport? {
         if (BleTransport.active != null || BleTransport.busy || SystemClock.elapsedRealtime() < nextBluetoothAt) return null
         if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return null
@@ -151,7 +151,7 @@ class PhoneGpsService : Service(), LocationListener {
         DiagnosticLog.record("Phone GPS: opening Bluetooth to send location")
         val transport = BleTransport(this, key).apply { purpose = "phone GPS" }
         return try {
-            transport.connect(address); own = transport; resetBluetoothBackoff(); transport
+            transport.connect(address, PhoneGps.BLUETOOTH_CONNECT_SECONDS); own = transport; resetBluetoothBackoff(); transport
         } catch (_: Exception) {
             transport.close()
             nextBluetoothAt = SystemClock.elapsedRealtime() + bluetoothDelay

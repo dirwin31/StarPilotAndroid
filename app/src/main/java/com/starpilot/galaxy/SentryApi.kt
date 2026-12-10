@@ -9,7 +9,8 @@ import java.net.URL
 class SentryApi(val origin: String, private val cookie: String, private val network: Network? = null,
                 private val bridge: ((String, JSONObject?) -> JSONObject)? = null,
                 private val cookieProvider: (() -> String)? = null) {
-    fun request(path: String, body: JSONObject? = null): JSONObject = bridge?.invoke(path, body) ?: JSONObject(String(bytes(path, body)))
+    fun request(path: String, body: JSONObject? = null, readTimeoutMs: Int = 3000): JSONObject =
+        bridge?.invoke(path, body) ?: JSONObject(String(bytes(path, body, readTimeoutMs)))
     fun bytes(path: String, body: JSONObject? = null, readTimeoutMs: Int = 3000): ByteArray {
         check(!Thread.currentThread().isInterrupted)
         require(path.startsWith("/api/") && !path.contains(".."))

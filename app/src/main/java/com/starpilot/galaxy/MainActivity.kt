@@ -41,6 +41,9 @@ class MainActivity : Activity() {
     @Volatile private var web: WebView? = null
     private val filePicker by lazy { GalaxyFilePicker(this, { web === it }, ::message) }
     private var ble: BleTransport? = null
+    /** [ble] was opened by phone GPS, sharing or Android Auto; leaving this screen must not close it under them. */
+    private var bleBorrowed = false
+    private fun releaseBle() { if (!bleBorrowed) ble?.close(); ble = null; bleBorrowed = false }
     private val connectionGeneration = AtomicInteger()
     @Volatile private var bluetoothMode = false
     private var bluetoothAttemptAutomatic = false
@@ -235,7 +238,7 @@ class MainActivity : Activity() {
         stopDiscovery()
         val generation = connectionGeneration.incrementAndGet()
         jobs.values.forEach { it.cancel(false) }; jobs.clear(); worker.purge()
-        ble?.close(); ble = null
+        releaseBle()
         bluetoothMode = false
         bluetoothAttemptAutomatic = false
         clearWatchdog()
@@ -1966,9 +1969,17 @@ class MainActivity : Activity() {
             detail("Keep Bluetooth on for StarPilot and this phone. Bluetooth opens Galaxy controls; maps and video need Wi-Fi.")
         }
         Thread {
+            // comma keeps one session per phone: a second link would end the one phone GPS or sharing already holds.
+            BleTransport.reusable()?.let { shared ->
+                if (generation != connectionGeneration.get()) return@Thread
+                DiagnosticLog.record("BLE[app] using the open ${shared.purpose} link instead of opening a second one")
+                ble = shared; bleBorrowed = true
+                runOnUiThread { if (!isFinishing && generation == connectionGeneration.get()) showBluetooth(shared) }
+                return@Thread
+            }
             var transport = BleTransport(this, key, phoneHello())
             if (generation != connectionGeneration.get()) { transport.close(); return@Thread }
-            ble = transport
+            ble = transport; bleBorrowed = false
             try {
                 val remembered = pairing.deviceAddress()
                 var device: String? = null
@@ -2212,7 +2223,7 @@ class MainActivity : Activity() {
         runCatching { Networks.manager(this).unregisterNetworkCallback(wifiWatcher) }
         runCatching { Networks.manager(this).unregisterNetworkCallback(defaultWatcher) }
         runCatching { unregisterReceiver(bondWatcher) }
-        connectionGeneration.incrementAndGet(); ble?.close(); worker.shutdownNow()
+        connectionGeneration.incrementAndGet(); releaseBle(); worker.shutdownNow()
         filePicker.cancel(); web?.destroy(); Networks.manager(this).bindProcessToNetwork(null); super.onDestroy()
     }
 }

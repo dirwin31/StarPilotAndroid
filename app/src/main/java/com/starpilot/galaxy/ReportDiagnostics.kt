@@ -8,14 +8,77 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /** Read-only status collection. Never starts pairing, changes a connection, or reads credential contents into the report. */
 object ReportDiagnostics {
+    /**
+     * The open Galaxy page's connection, or else a Bluetooth link phone GPS, sharing or Android Auto still holds, so a
+     * report made while the app shows the connect screen still reaches comma.
+     */
+    fun reportApi(): SentryApi? = SentryPush.api ?: BleTransport.active?.takeIf { it.linkActive }?.let { transport ->
+        SentryApi("ble://starpilot", "", bridge = { path, body ->
+            val reply = transport.request(JSONObject().put("method", if (body == null) "GET" else "POST").put("path", path)
+                .put("headers", JSONObject().put("Content-Type", "application/json"))
+                .put("body", if (body == null) "" else java.util.Base64.getEncoder().encodeToString(body.toString().toByteArray())))
+            check(reply.optInt("status") == 200) { "Galaxy HTTP ${reply.optInt("status")}" }
+            JSONObject(String(java.util.Base64.getDecoder().decode(reply.optString("body"))))
+        })
+    }
+
+    /** Heads the comma's connection log in a report, the same capture Galaxy's Logs & help > Phone App sends. */
+    const val COMMA_LOG_TITLE = "Comma connection log"
+    /** The most comma log a report carries: its start (addresses, interfaces) and its newest Bluetooth bridge events. */
+    const val COMMA_LOG_CHARS = 48 * 1024
+    private const val COMMA_LOG_HEAD_CHARS = 8 * 1024
+
+    /**
+     * Collects comma's connection capture (network interfaces, Bonjour and Bluetooth bridge events) over the open
+     * connection, so one phone report carries both sides. Run off the UI thread; never fails the report.
+     */
+    fun commaConnectionLog(api: SentryApi? = reportApi()): String {
+        val title = "$COMMA_LOG_TITLE (from StarPilot, as sent by Galaxy Logs & help > Phone App):"
+        if (api == null) return "$title not collected; the app wasn't connected to StarPilot when the report was made."
+        val capture = runCatching { api.request("/api/local-access/capture", readTimeoutMs = 10_000) }.getOrElse {
+            DiagnosticLog.record("Report comma connection log unavailable: ${it.javaClass.simpleName}")
+            return "$title unavailable (${it.javaClass.simpleName})."
+        }
+        val text = runCatching { unzipLog(capture.getString("zipBase64")) }.getOrNull() ?: capture.optString("text")
+        if (text.isBlank()) return "$title empty."
+        return "$title\n" + trimCommaLog(text.lines().joinToString("\n") { DiagnosticLog.redact(it) })
+    }
+
+    private fun unzipLog(base64: String): String? {
+        java.util.zip.ZipInputStream(java.util.Base64.getDecoder().decode(base64).inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: return null
+                if (entry.name != "connection-logs.txt") continue
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = zip.read(buffer)
+                    if (count < 0) break
+                    require(output.size() + count <= 1024 * 1024)
+                    output.write(buffer, 0, count)
+                }
+                return output.toString(Charsets.UTF_8.name())
+            }
+        }
+    }
+
+    /** Keeps the capture's start and its newest lines, where the Bluetooth bridge events are. */
+    internal fun trimCommaLog(text: String): String {
+        if (text.length <= COMMA_LOG_CHARS) return text
+        val head = text.take(COMMA_LOG_HEAD_CHARS).substringBeforeLast('\n')
+        val tail = text.takeLast(COMMA_LOG_CHARS - COMMA_LOG_HEAD_CHARS).substringAfter('\n')
+        return "$head\n… (${(text.length - head.length - tail.length) / 1000}k characters of the middle left out) …\n$tail"
+    }
+
     /** Run off the UI thread before freezing a new report; retries never call this. */
-    fun refreshSoftware(api: SentryApi? = SentryPush.api) {
+    fun refreshSoftware(api: SentryApi? = reportApi()) {
         val epoch = DiagnosticLog.epoch()
         val source = DiagnosticLog.activeConnection
         if (api == null) return
