@@ -607,12 +607,9 @@ class MainActivity : Activity() {
         // A WebView must own focus or taps on its text fields never raise the keyboard.
         view.isFocusable = true; view.isFocusableInTouchMode = true
         view.setOnTouchListener { v, e -> if (e.action == MotionEvent.ACTION_DOWN && !v.hasFocus()) v.requestFocus(); false }
-        view.setOnApplyWindowInsetsListener { v, insets ->
-            val bars = systemBarInsets(insets)
-            v.setPadding(bars.left, 0, bars.right, bars.bottom)
-            insets
-        }
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Palette.SPACE) }
+        // The top bar pads itself for the status bar; the panel pads the sides, nav bar and keyboard.
+        padWebContainer(panel, view, top = false)
         val switcher: (() -> Unit)? = when (route) {
             Route.HOME_NETWORK -> ::switchLanComma
             Route.TUNNEL -> ::switchRemoteComma

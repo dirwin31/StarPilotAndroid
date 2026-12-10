@@ -66,11 +66,7 @@ class OfflineSession(private val activity: MainActivity, private val changes: Of
     fun show() {
         val spacing = (16 * activity.resources.displayMetrics.density).toInt()
         val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(7, 7, 18)) }
-        layout.setOnApplyWindowInsetsListener { view, insets ->
-            val bars = systemBarInsets(insets)
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
+        padWebContainer(layout, web, top = true)
         layout.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(spacing, 0, spacing, 0)

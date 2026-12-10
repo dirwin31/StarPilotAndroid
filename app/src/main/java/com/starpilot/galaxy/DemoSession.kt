@@ -58,11 +58,7 @@ class DemoSession(private val activity: MainActivity, private val exit: () -> Un
     private fun response(type: String, data: ByteArray, status: Int = 200) = WebResourceResponse(type, "UTF-8", status, if (status == 200) "OK" else "Unavailable", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(data))
     fun show(route: String = "/") {
         val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(7, 7, 18)) }
-        layout.setOnApplyWindowInsetsListener { view, insets ->
-            val bars = systemBarInsets(insets)
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
+        padWebContainer(layout, web, top = true)
         layout.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL
             val spacing = (16 * resources.displayMetrics.density).toInt()

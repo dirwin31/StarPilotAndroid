@@ -127,9 +127,8 @@ class DiscordReportActivity : Activity() {
             setBackgroundColor(Palette.SURFACE)
             isFillViewport = true; addView(body)
             setOnApplyWindowInsetsListener { view, insets ->
-                val bars = systemBarInsets(insets)
-                val bottom = if (Build.VERSION.SDK_INT >= 30) maxOf(bars.bottom, insets.getInsets(android.view.WindowInsets.Type.ime()).bottom) else bars.bottom
-                view.setPadding(bars.left, bars.top, bars.right, bottom); insets
+                val safe = safeContentInsets(insets)
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom); insets
             }
         }
         setContentView(scroll)

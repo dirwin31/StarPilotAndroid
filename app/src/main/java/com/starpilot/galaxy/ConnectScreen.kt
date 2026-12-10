@@ -232,8 +232,8 @@ class ConnectScreen(private val activity: Activity, private val onRoute: (Route)
             isFillViewport = true; setBackgroundColor(Palette.SPACE); clipToPadding = false
             addView(panel)
             setOnApplyWindowInsetsListener { v, insets ->
-                val bars = systemBarInsets(insets)
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                val safe = safeContentInsets(insets)
+                v.setPadding(safe.left, safe.top, safe.right, safe.bottom)
                 insets
             }
         }
@@ -366,8 +366,8 @@ class ConnectScreen(private val activity: Activity, private val onRoute: (Route)
                 addView(bar, LinearLayout.LayoutParams(-1, -2))
                 addView(View(activity).apply { setBackgroundColor(Palette.LINE) }, LinearLayout.LayoutParams(-1, px(1)))
                 setOnApplyWindowInsetsListener { v, insets ->
-                    val bars = systemBarInsets(insets)
-                    v.setPadding(bars.left, bars.top, bars.right, 0)
+                    val bars = safeContentInsets(insets)
+                    v.setPadding(0, bars.top, 0, 0)
                     insets
                 }
             }
