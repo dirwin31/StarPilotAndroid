@@ -46,7 +46,7 @@ class MainActivity : Activity() {
     private fun releaseBle() { if (!bleBorrowed) ble?.close(); ble = null; bleBorrowed = false }
     private val connectionGeneration = AtomicInteger()
     @Volatile private var bluetoothMode = false
-    private var bluetoothAttemptAutomatic = false
+    private val bluetoothAttempt = BluetoothAttempt()
     private val pairing by lazy { PairingStore(this) }
     private val jobs = ConcurrentHashMap<String, FutureTask<Unit>>()
     private val probes = ConcurrentHashMap<Int, HttpURLConnection>()
@@ -67,7 +67,7 @@ class MainActivity : Activity() {
             PendingShare.deliver(this@MainActivity)
             // Open Galaxy as soon as the phone joins a Wi-Fi network, without waiting for "Try again".
             handler.post {
-                val mayPreemptBluetooth = automaticWifiAllowed() && bluetoothAttemptAutomatic && screen?.state(Route.BLUETOOTH) == RouteState.TRYING
+                val mayPreemptBluetooth = automaticWifiAllowed() && bluetoothAttempt.automatic && screen?.state(Route.BLUETOOTH) == RouteState.TRYING
                 if (idle() || mayPreemptBluetooth || automaticLanNetwork != null) connect() else scheduleUpgrade()
             }
         }
@@ -240,7 +240,7 @@ class MainActivity : Activity() {
         jobs.values.forEach { it.cancel(false) }; jobs.clear(); worker.purge()
         releaseBle()
         bluetoothMode = false
-        bluetoothAttemptAutomatic = false
+        bluetoothAttempt.clear()
         clearWatchdog()
         filePicker.cancel()
         val previous = web; web = null
@@ -564,6 +564,10 @@ class MainActivity : Activity() {
             if (!paired) "Not paired" else if (pairing.stale()) "Pairing expired, pair again" else if (cached) "Paired, controls only" else "Paired, needs one Wi-Fi visit first")
     }
     private fun tryRoute(route: Route) {
+        if (route == Route.BLUETOOTH && bluetoothAttempt.keepOnTap()) {
+            DiagnosticLog.record("Bluetooth tapped while already connecting; keeping current attempt")
+            return
+        }
         when (route) {
             Route.GALAXY_WIFI -> if (Networks.wifi(this) != null) connect(Networks.ORIGIN) else {
                 supersedeConnection(); refreshRoutes(connectScreen()); joinWifi("Join StarPilot's Galaxy Wi-Fi, then come back")
@@ -1915,7 +1919,6 @@ class MainActivity : Activity() {
     }
     private fun connectBluetooth(automatic: Boolean = false) {
         val generation = supersedeConnection()
-        bluetoothAttemptAutomatic = automatic
         val key = pairing.load()
         if (key == null) {
             disconnected().apply {
@@ -1941,14 +1944,21 @@ class MainActivity : Activity() {
             }
             return
         }
-        val permissions = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-            else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        if (permissions.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
-            if (automatic) if (!fallbackFrom(Route.BLUETOOTH)) disconnected().apply {
-                route(Route.BLUETOOTH, RouteState.UNAVAILABLE, "Needs permission")
-                detail("Tap Bluetooth on this screen to allow Nearby devices and connect.")
-            } else requestFeaturePermissions(permissions, 2, "Nearby devices")
-            return
+        val permissions = bluetoothPermissions()
+        val permitted = permissions.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        when (bluetoothAttempt.begin(automatic, permitted)) {
+            BluetoothAttempt.Action.REQUEST_PERMISSION -> {
+                requestFeaturePermissions(permissions, 2, "Nearby devices")
+                return
+            }
+            BluetoothAttempt.Action.FALLBACK -> {
+                if (!fallbackFrom(Route.BLUETOOTH)) disconnected().apply {
+                    route(Route.BLUETOOTH, RouteState.UNAVAILABLE, "Needs permission")
+                    detail("Tap Bluetooth on this screen to allow Nearby devices and connect.")
+                }
+                return
+            }
+            BluetoothAttempt.Action.CONNECT -> Unit
         }
         if (getSystemService(BluetoothManager::class.java).adapter?.isEnabled != true) {
             if (automatic && fallbackFrom(Route.BLUETOOTH)) return
@@ -2003,7 +2013,7 @@ class MainActivity : Activity() {
                 DiagnosticLog.failure("Bluetooth connection: ${e.javaClass.simpleName}")
                 if (e is PairingNotRecognized) { pairing.markStale(); android.util.Log.w("GalaxyPair", "Pairing not recognized by StarPilot: ${e.message}") }
                 runOnUiThread {
-                    if (automatic && !isFinishing && generation == connectionGeneration.get() && fallbackFrom(Route.BLUETOOTH)) return@runOnUiThread
+                    if (bluetoothAttempt.automatic && !isFinishing && generation == connectionGeneration.get() && fallbackFrom(Route.BLUETOOTH)) return@runOnUiThread
                     if (e is PairingNotRecognized && !isFinishing && generation == connectionGeneration.get()) disconnected().apply {
                         route(Route.BLUETOOTH, RouteState.FAILED, "Pairing expired")
                         detail("StarPilot no longer recognizes this phone (${e.message}). $ALSO_FORGET_ON_PHONE $PAIR_STEPS Then tap Add Bluetooth Phone Pairing here.")
@@ -2051,7 +2061,7 @@ class MainActivity : Activity() {
                 else message("Sharing phone GPS. Keep the notification active while driving.")
             } else permissionDenied(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), "Precise location")
         }
-        if (code == 2) { if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) connectBluetooth(bluetoothAttemptAutomatic)
+        if (code == 2) { if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) connectBluetooth()
             else {
                 disconnected().apply {
                     route(Route.BLUETOOTH, RouteState.FAILED, "Needs permission")
@@ -2072,6 +2082,7 @@ class MainActivity : Activity() {
         }
     }
     private fun showBluetooth(transport: BleTransport) {
+        bluetoothAttempt.clear()
         bluetoothMode = true
         origin = cachedOrigin
         val galaxy = GalaxyUpdates.store(this)
