@@ -35,4 +35,24 @@ class BleWireTest {
         assertThrows(Exception::class.java) { BleWire.open(encrypted, key) }
         assertThrows(IllegalArgumentException::class.java) { BleWire.Assembler().add(BleWire.packets(frame, 20)[1]) }
     }
+    @Test fun notificationStreamMatchesBridge() {
+        // hashlib.sha256(bytes.fromhex(session) + struct.pack(">Q", 7)).digest()[:8], as in the bridge's stream_tag.
+        val tag = BleWire.streamTag("00112233445566778899aabbccddeeff", 7)
+        assertArrayEquals(hex("0aabe02aadcf87fc"), tag)
+        val frame = hex(fixture("compact.hex"))
+        // The bridge's notification_packets: 0x03, tag, sequence, then up to size - 13 frame bytes.
+        val size = 64
+        val pushed = (frame.indices step (size - 13)).mapIndexed { sequence, start ->
+            byteArrayOf(3) + tag + java.nio.ByteBuffer.allocate(4).putInt(sequence).array() + frame.copyOfRange(start, minOf(frame.size, start + size - 13))
+        }
+        val assembler = BleWire.Assembler()
+        var result: ByteArray? = null
+        for (packet in pushed) {
+            assertNull(BleWire.notificationPacket(packet, BleWire.streamTag("00112233445566778899aabbccddeeff", 8)))
+            result = assembler.add(BleWire.notificationPacket(packet, tag)!!)
+        }
+        assertArrayEquals(frame.copyOfRange(4, frame.size), result)
+        assertArrayEquals(byteArrayOf(4) + tag + byteArrayOf(0, 0, 0, 7), BleWire.notificationAck(tag, 7))
+        assertThrows(IllegalArgumentException::class.java) { BleWire.notificationPacket(byteArrayOf(1) + tag, tag) }
+    }
 }

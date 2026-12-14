@@ -64,6 +64,10 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
     private var counter = 0L
     private var packetSize = 20
     private var mtuNegotiated = false
+    /** Responses arrive as notifications, saving one GATT read per packet. */
+    @Volatile private var notifications = false
+    /** Notification packets; an empty entry means the link went down. */
+    private val notified = LinkedBlockingQueue<ByteArray>()
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, state: Int) {
             linkConnected = !closed && status == BluetoothGatt.GATT_SUCCESS && state == BluetoothProfile.STATE_CONNECTED
@@ -71,6 +75,7 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
                 if (openedAt > 0 && state == BluetoothProfile.STATE_DISCONNECTED) " after ${(android.os.SystemClock.elapsedRealtime() - openedAt) / 1000}s open" else "")
             if (!closed && (status != BluetoothGatt.GATT_SUCCESS || state == BluetoothProfile.STATE_DISCONNECTED))
                 DiagnosticLog.failure("BLE link disconnected: state=$state GATT status=$status")
+            if (state == BluetoothProfile.STATE_DISCONNECTED) notified.offer(byteArrayOf())
             events.offer(Event(if (state == BluetoothProfile.STATE_CONNECTED) "connect" else "disconnect", status))
         }
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
@@ -88,6 +93,13 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             events.offer(Event("read", status, value.copyOf()))
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) { events.offer(Event("write", status)) }
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) { events.offer(Event("descriptor", status)) }
+        @Deprecated("Pre Android 13 callback") override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+            if (Build.VERSION.SDK_INT < 33 && c.uuid == uuid("5")) c.value?.takeIf { it.isNotEmpty() }?.let { notified.offer(it.copyOf()) }
+        }
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            if (c.uuid == uuid("5") && value.isNotEmpty()) notified.offer(value.copyOf())
+        }
         override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) { lastRssi = rssi; DiagnosticMonitor.signal("Bluetooth (Galaxy link)", rssi) }
             rssiLatch?.countDown()
@@ -104,6 +116,8 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
             if (!closed && event.kind == "mtu" && kind != "mtu") { applyMtu(event); continue }
             // Reconnecting while the previous link is still up, Android reports the connection twice.
             if (!closed && event.kind == "connect" && kind != "connect" && event.status == BluetoothGatt.GATT_SUCCESS) continue
+            // A notification subscription that answered after its wait timed out.
+            if (!closed && event.kind == "descriptor" && kind != "descriptor") continue
             if (!closed && event.kind == kind && event.status in setOf(5, 8, 15)) {
                 DiagnosticLog.failure("BLE $kind access denied: GATT status=${event.status}")
                 throw GattDenied(event.status)
@@ -133,6 +147,21 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
         if (!sent) throw IOException("Bluetooth write unavailable")
         await("write")
     }
+    /** Subscribes to comma's response notifications; false when this bridge or phone can't, so reads are used instead. */
+    private fun subscribe(): Boolean {
+        val g = gatt ?: return false
+        val c = g.getService(uuid("1"))?.getCharacteristic(uuid("5")) ?: return false
+        if (c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0) return false
+        val cccd = c.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")) ?: return false
+        if (!g.setCharacteristicNotification(c, true)) return false
+        val enable = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        @Suppress("DEPRECATION")
+        val sent = if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(cccd, enable) == BluetoothStatusCodes.SUCCESS
+            else { cccd.value = enable; g.writeDescriptor(cccd) }
+        if (!sent) return false
+        await("descriptor")
+        return true
+    }
     /**
      * Returns the authenticated device address so the next connection can skip scanning. [connectSeconds] bounds the
      * direct connect to a remembered device; Android throttles it in the background, Doze and battery saver.
@@ -161,6 +190,15 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
                 throw IOException("Galaxy Bluetooth authentication failed")
             }
             phase("App pairing authenticated")
+            val pushes = runCatching {
+                JSONObject(String(java.util.Base64.getDecoder().decode(response.optString("body")), Charsets.UTF_8)).optBoolean("notificationStream")
+            }.getOrDefault(false)
+            notifications = pushes && try { subscribe() } catch (e: IOException) {
+                if (closed || !linkConnected) throw e
+                DiagnosticLog.record("BLE[$purpose] notification subscription failed: ${e.javaClass.simpleName}")
+                false
+            }
+            DiagnosticLog.record("BLE[$purpose] responses arrive by ${if (notifications) "notification" else "read stream"}; bridge offers notifications=$pushes")
             openedAt = android.os.SystemClock.elapsedRealtime()
             readSignal()
             val previous = active
@@ -273,36 +311,72 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
         check(!closed && session.isNotEmpty())
         val id = UUID.randomUUID().toString()
         val count = ++counter
-        val request = JSONObject(value.toString()).put("id", id).put("session", session).put("counter", count).put("responseCodec", 2).put("responseFlow", "read-stream")
-        // Upstream read-stream flow acknowledges once after authenticated reassembly.
+        val started = System.nanoTime()
+        val pushed = notifications
+        val flow = if (pushed) "notify-window8" else "read-stream"
+        val request = JSONObject(value.toString()).put("id", id).put("session", session).put("counter", count).put("responseCodec", 2).put("responseFlow", flow)
         try {
+            notified.clear()
             for (packet in BleWire.packets(BleWire.seal(request.toString().toByteArray(), key ?: throw IOException("Not paired")), packetSize)) write(packet)
-            val assembler = BleWire.Assembler()
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(deadlineSeconds)
-            while (System.nanoTime() < deadline) {
-                val packet = read("3")
-                if (packet.contentEquals(byteArrayOf(0))) { Thread.sleep(30); continue }
-                val result = assembler.add(packet)
-                if (result != null) {
-                    val decoded = BleWire.decode(result, key ?: throw IOException("Not paired"))
-                    val response = JSONObject(String(decoded.json, Charsets.UTF_8))
-                    decoded.body?.let { require(!response.has("body")); response.put("body", java.util.Base64.getEncoder().encodeToString(it)) }
-                    require(response.getString("id") == id && response.getString("session") == session && response.getLong("counter") == count)
-                    write(ByteBuffer.allocate(5).put(2).put(packet, 1, 4).array())
-                    if (value.optString("method") == "GET" && value.optString("path").substringBefore('?') == "/api/software/status" && response.optInt("status") == 200) {
-                        runCatching {
-                            DiagnosticLog.observeSoftware(JSONObject(String(java.util.Base64.getDecoder().decode(response.getString("body")), Charsets.UTF_8)), "BLUETOOTH", diagnosticEpoch)
-                        }
-                    }
-                    return response
+            val received = (if (pushed) receivePushed(count, deadline) else receiveRead(deadline)) ?: run {
+                DiagnosticLog.failure("BLE authenticated reply timed out (${deadlineSeconds}s)")
+                throw ResponseTimeout()
+            }
+            val decoded = BleWire.decode(received.frame, key ?: throw IOException("Not paired"))
+            val response = JSONObject(String(decoded.json, Charsets.UTF_8))
+            decoded.body?.let { require(!response.has("body")); response.put("body", java.util.Base64.getEncoder().encodeToString(it)) }
+            require(response.getString("id") == id && response.getString("session") == session && response.getLong("counter") == count)
+            write(received.ack)
+            if (value.optString("method") == "GET" && value.optString("path").substringBefore('?') == "/api/software/status" && response.optInt("status") == 200) {
+                runCatching {
+                    DiagnosticLog.observeSoftware(JSONObject(String(java.util.Base64.getDecoder().decode(response.getString("body")), Charsets.UTF_8)), "BLUETOOTH", diagnosticEpoch)
                 }
             }
-            DiagnosticLog.failure("BLE authenticated reply timed out (${deadlineSeconds}s)")
-            throw ResponseTimeout()
+            val elapsed = (System.nanoTime() - started) / 1_000_000
+            if (elapsed >= 2000) DiagnosticLog.record("BLE[$purpose] slow ${value.optString("method")} ${value.optString("path").substringBefore('?').take(80)}: ${elapsed}ms, ${received.packets} packets by $flow")
+            return response
         } catch (e: Exception) {
             DiagnosticLog.record("BLE[$purpose] request failed during ${value.optString("method")} ${value.optString("path").substringBefore('?').take(80)}: ${e.javaClass.simpleName}")
             close(); throw e
         }
+    }
+    private class Received(val frame: ByteArray, val ack: ByteArray, val packets: Int)
+    private fun receiveRead(deadline: Long): Received? {
+        val assembler = BleWire.Assembler()
+        var packets = 0
+        while (System.nanoTime() < deadline) {
+            val packet = read("3")
+            if (packet.contentEquals(byteArrayOf(0))) { Thread.sleep(30); continue }
+            packets++
+            val frame = assembler.add(packet) ?: continue
+            return Received(frame, ByteBuffer.allocate(5).put(2).put(packet, 1, 4).array(), packets)
+        }
+        return null
+    }
+    private fun receivePushed(counter: Long, deadline: Long): Received? {
+        val tag = BleWire.streamTag(session, counter)
+        val assembler = BleWire.Assembler()
+        var packets = 0
+        while (true) {
+            val wait = deadline - System.nanoTime()
+            if (wait <= 0) return null
+            val raw = notified.poll(wait, TimeUnit.NANOSECONDS) ?: return null
+            if (raw.isEmpty() || closed) throw IOException("Bluetooth disconnected. Check the result before retrying a change.")
+            val packet = BleWire.notificationPacket(raw, tag) ?: continue
+            packets++
+            val sequence = ByteBuffer.wrap(packet, 1, 4).int
+            val frame = assembler.add(packet)
+            if (frame != null) return Received(frame, BleWire.notificationAck(tag, sequence), packets)
+            if (packets % BleWire.NOTIFICATION_WINDOW == 0) write(BleWire.notificationAck(tag, sequence))
+        }
+    }
+    /** Fast interval only while the Galaxy screen polls; GPS and sharing keep the balanced one. */
+    fun prioritize(high: Boolean) {
+        if (closed || !linkConnected) return
+        val priority = if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+        val accepted = runCatching { gatt?.requestConnectionPriority(priority) == true }.getOrDefault(false)
+        DiagnosticLog.record("BLE[$purpose] ${if (high) "high" else "balanced"} connection priority ${if (accepted) "requested" else "refused"}")
     }
     /**
      * Reads link strength between requests. Holds this transport's lock and waits for the answer, because Android
@@ -324,5 +398,6 @@ class BleTransport(context: Context, private val key: ByteArray?, private val he
         val old = gatt; gatt = null
         old?.disconnect(); old?.close()
         events.offer(Event("disconnect", -1))
+        notified.offer(byteArrayOf())
     }
 }

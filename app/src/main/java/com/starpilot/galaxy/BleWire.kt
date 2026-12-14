@@ -2,6 +2,7 @@ package com.starpilot.galaxy
 
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.zip.Inflater
 import javax.crypto.Cipher
@@ -11,6 +12,8 @@ import javax.crypto.spec.SecretKeySpec
 /** Byte-compatible Galaxy BLE v1. Requests use codec 0; responses support all three codecs. */
 object BleWire {
     const val MAX = 2 * 1024 * 1024
+    /** comma pushes this many notification packets, then waits for one acknowledgement. */
+    const val NOTIFICATION_WINDOW = 8
     fun seal(json: ByteArray, key: ByteArray, direction: String = "request", nonce: ByteArray = ByteArray(12).also { SecureRandom().nextBytes(it) }): ByteArray {
         require(json.size in 1..MAX && key.size == 32 && nonce.size == 12)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -61,6 +64,20 @@ object BleWire {
             ByteBuffer.allocate(5 + count).put(1).putInt(index).put(frame, start, count).array()
         }
     }
+    /** Names one request's notification stream, so frames meant for another session or request are ignored. */
+    fun streamTag(session: String, counter: Long): ByteArray {
+        require(session.length == 32)
+        val challenge = session.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        return MessageDigest.getInstance("SHA-256").digest(challenge + ByteBuffer.allocate(8).putLong(counter).array()).copyOf(8)
+    }
+    /** Turns a notification packet into the read-stream packet [Assembler] takes; null when it belongs to another stream. */
+    fun notificationPacket(packet: ByteArray, tag: ByteArray): ByteArray? {
+        require(packet.size >= 9 && packet[0].toInt() == 3)
+        if (!packet.copyOfRange(1, 9).contentEquals(tag)) return null
+        require(packet.size >= 14)
+        return byteArrayOf(1) + packet.copyOfRange(9, packet.size)
+    }
+    fun notificationAck(tag: ByteArray, sequence: Int): ByteArray = ByteBuffer.allocate(13).put(4).put(tag).putInt(sequence).array()
     class Assembler {
         private val bytes = ByteArrayOutputStream()
         private var sequence = 0

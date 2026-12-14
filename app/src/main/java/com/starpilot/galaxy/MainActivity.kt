@@ -43,7 +43,7 @@ class MainActivity : Activity() {
     private var ble: BleTransport? = null
     /** [ble] was opened by phone GPS, sharing or Android Auto; leaving this screen must not close it under them. */
     private var bleBorrowed = false
-    private fun releaseBle() { if (!bleBorrowed) ble?.close(); ble = null; bleBorrowed = false }
+    private fun releaseBle() { if (!bleBorrowed) ble?.close() else ble?.prioritize(false); ble = null; bleBorrowed = false }
     private val connectionGeneration = AtomicInteger()
     @Volatile private var bluetoothMode = false
     private val bluetoothAttempt = BluetoothAttempt()
@@ -2084,6 +2084,7 @@ class MainActivity : Activity() {
     private fun showBluetooth(transport: BleTransport) {
         bluetoothAttempt.clear()
         bluetoothMode = true
+        transport.prioritize(true)
         origin = cachedOrigin
         val galaxy = GalaxyUpdates.store(this)
         val galaxyRoot = galaxy.readyRoot.also { galaxy.inUseRoot = it } ?: return
