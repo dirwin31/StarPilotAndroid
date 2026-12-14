@@ -17,8 +17,8 @@ android {
         applicationId = "link.firestar.companion"
         minSdk = 26
         targetSdk = 36
-        versionCode = 57
-        versionName = "7.0.0.21"
+        versionCode = 58
+        versionName = "7.0.0.22"
     }
     signingConfigs {
         create("upload") {
