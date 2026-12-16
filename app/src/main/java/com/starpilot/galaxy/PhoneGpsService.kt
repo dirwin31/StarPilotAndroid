@@ -14,35 +14,65 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import org.json.JSONObject
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Base64
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Sends this phone's GPS to comma about once a second, over Bluetooth or Galaxy Wi-Fi. */
+/** Sends each new phone GPS fix to comma as it arrives, over Bluetooth or Galaxy Wi-Fi. */
 class PhoneGpsService : Service(), LocationListener {
     companion object {
         fun enabled(prefs: android.content.SharedPreferences) = prefs.getBoolean("phoneGps", false)
+        // Receivers that support it report at 2 Hz; most phones still give 1 Hz.
+        const val FIX_INTERVAL_MS = 500L
+        private const val NO_FIX_MS = 45_000L
+        private const val RESUME_EVERY_MS = 600_000L
+        private val duty = PhoneGpsDuty()
+        @Volatile private var running = false
+        @Volatile private var resumeAskedAt = -RESUME_EVERY_MS
+        /** StarPilot may be near; the receiver turns on for a while to find out. */
+        fun wake() = duty.wake(SystemClock.elapsedRealtime())
+        /** Android only gives location to sharing started from the open app, so ask for one tap. */
+        fun askToResume(context: android.content.Context) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - resumeAskedAt < RESUME_EVERY_MS) return
+            resumeAskedAt = now
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(Notifications.GPS_RESUME_CHANNEL, "Resume phone GPS", NotificationManager.IMPORTANCE_DEFAULT))
+            val open = PendingIntent.getActivity(context, 2, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            runCatching {
+                manager.notify(Notifications.PHONE_GPS_RESUME, Notification.Builder(context, Notifications.GPS_RESUME_CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle("Phone GPS sharing is paused")
+                    .setContentText("Tap to share this phone's GPS with StarPilot").setContentIntent(open).setAutoCancel(true).build())
+            }
+        }
+        /** Maps began navigating: wake the receiver, or ask for a tap when sharing is on but not running. */
+        fun navigating(context: android.content.Context) {
+            if (!enabled(context.getSharedPreferences("companion", android.content.Context.MODE_PRIVATE))) return
+            if (running) wake() else askToResume(context)
+        }
     }
     private val prefs by lazy { getSharedPreferences("companion", MODE_PRIVATE) }
     private val executor = Executors.newSingleThreadScheduledExecutor()
-    @Volatile private var latest: Location? = null
+    private val stream = PhoneGpsStream()
+    private val tickQueued = AtomicBoolean()
+    private var legacyPayload = false
     @Volatile private var stopped = false
     private var sent = 0L
-    private var cookie = ""
-    private var cookieOrigin = ""
-    private var bluetoothDelay = PhoneGps.BLUETOOTH_RETRY_MIN_MS
-    private var nextBluetoothAt = 0L
-    private var lanRetryAt = 0L
-    private var own: BleTransport? = null
-    private var status = ""
-    private var via = ""
+    private val sender by lazy { LocalCompanionSender(this, "phone GPS") }
     private var loggedVia = ""
     private var sentCount = 0
     private var failedCount = 0
     private var summaryAt = 0L
+    private var status = ""
+    private var listening = false
+    private var listeningSince = 0L
+    @Volatile private var fixAt = 0L
+    private val nearby = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) { wake() }
+    }
+    private val network = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) { wake() }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -51,7 +81,6 @@ class PhoneGpsService : Service(), LocationListener {
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(Notifications.PHONE_GPS, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) else startForeground(Notifications.PHONE_GPS, first)
             if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) throw SecurityException("Location permission")
-            getSystemService(LocationManager::class.java).requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper())
             DiagnosticLog.record("GPS sharing started; phone GPS provider ${if (getSystemService(LocationManager::class.java).isProviderEnabled(LocationManager.GPS_PROVIDER)) "on" else "off"}")
             summaryAt = SystemClock.elapsedRealtime()
         } catch (e: Exception) {
@@ -59,17 +88,48 @@ class PhoneGpsService : Service(), LocationListener {
             // Android refuses location in the background after the permission is withdrawn.
             prefs.edit().putBoolean("phoneGps", false).apply(); stopped = true; stopSelf(); return
         }
-        executor.scheduleWithFixedDelay({ tick() }, 1, 1, TimeUnit.SECONDS)
+        running = true
+        wake()
+        runCatching {
+            val filter = android.content.IntentFilter(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(nearby, filter, RECEIVER_EXPORTED) else registerReceiver(nearby, filter)
+        }
+        runCatching { Networks.manager(this).registerDefaultNetworkCallback(network) }
+        // Fixes are sent as they arrive; this tick switches the receiver, retries and refreshes the status.
+        executor.scheduleWithFixedDelay({ runCatching { tick() } }, 1, 1, TimeUnit.SECONDS)
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop" || !enabled(prefs)) {
+            stopped = true
             prefs.edit().putBoolean("phoneGps", false).apply(); stopSelf(); return START_NOT_STICKY
         }
+        getSystemService(NotificationManager::class.java).cancel(Notifications.PHONE_GPS_RESUME)
+        wake()
         return START_STICKY
     }
+    /** Worker only. The receiver runs only while StarPilot is near and driving. */
+    private fun listen(on: Boolean) {
+        val manager = getSystemService(LocationManager::class.java)
+        if (on) {
+            try {
+                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, FIX_INTERVAL_MS, 0f, this, Looper.getMainLooper())
+            } catch (_: Exception) {
+                prefs.edit().putBoolean("phoneGps", false).apply(); stopped = true; stopSelf(); return
+            }
+            listeningSince = SystemClock.elapsedRealtime()
+        } else runCatching { manager.removeUpdates(this) }
+        listening = on
+    }
     override fun onLocationChanged(location: Location) {
-        if (latest == null) DiagnosticLog.record("GPS first fix, accuracy ${location.accuracy.toInt()} m")
-        latest = location
+        if (stopped) return
+        if (fixAt == 0L) DiagnosticLog.record("GPS first fix, accuracy ${location.accuracy.toInt()} m")
+        fixAt = SystemClock.elapsedRealtime()
+        val fix = PhoneGps.Fix(location.latitude, location.longitude, location.accuracy, location.time,
+            location.altitude.takeIf { location.hasAltitude() }, location.verticalAccuracyMeters.takeIf { location.hasVerticalAccuracy() },
+            location.speed.takeIf { location.hasSpeed() }, location.speedAccuracyMetersPerSecond.takeIf { location.hasSpeedAccuracy() },
+            location.bearing.takeIf { location.hasBearing() }, location.bearingAccuracyDegrees.takeIf { location.hasBearingAccuracy() })
+        if (stream.offer(fix, location.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos()) && tickQueued.compareAndSet(false, true))
+            runCatching { executor.execute { tickQueued.set(false); tick() } }.onFailure { tickQueued.set(false) }
     }
     @Deprecated("Required before Android 10") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
     override fun onProviderEnabled(provider: String) { DiagnosticLog.record("GPS phone location provider $provider turned on") }
@@ -77,112 +137,59 @@ class PhoneGpsService : Service(), LocationListener {
 
     private fun tick() {
         if (stopped) return
-        val location = latest ?: return update("Waiting for GPS")
-        if (location.elapsedRealtimeNanos == sent) return
+        if (duty.checkDue(SystemClock.elapsedRealtime(), BleTransport.active?.linkActive == true || Networks.commaLan(this) != null)) checkStatus()
+        val now = SystemClock.elapsedRealtime()
+        val wanted = duty.wanted(now)
+        if (wanted != listening) listen(wanted)
+        if (stopped) return
+        if (!listening) return update("Waiting for StarPilot")
+        if (now - listeningSince > NO_FIX_MS && fixAt < listeningSince) {
+            // A service Android restarted on its own gets no location until the app is opened again.
+            askToResume(this)
+            return update("Open Galaxy to resume GPS sharing")
+        }
+        if (stream.sequence() == 0L) return update("Waiting for GPS")
+        if (stream.payload(SystemClock.elapsedRealtimeNanos()) == null) return update("Waiting for a fresh GPS fix")
+        if (stream.sequence() == sent) return
         try {
-            sent = send()
+            var accepted = false
+            var driving = true
+            var via = ""
+            sent = sender.post(PhoneGps.PATH, deadlineSeconds = 5, timingProbe = !legacyPayload,
+                onResponse = { route, reply -> via = route; accepted = reply.optBoolean("accepted", true); driving = reply.optBoolean("driving", true) },
+                latestBody = ::latestBody)
+            duty.answered(SystemClock.elapsedRealtime(), driving)
             sentCount++
-            if (via != loggedVia) { loggedVia = via; DiagnosticLog.record("GPS sending to StarPilot over $via") }
-            update("Sharing GPS with StarPilot")
-        } catch (e: Exception) {
+            if (via != loggedVia) { loggedVia = via; if (via.isNotEmpty()) DiagnosticLog.record("GPS sending to StarPilot over $via") }
+            update(if (accepted) "Sharing GPS with StarPilot" else "Waiting for StarPilot or a fresh GPS fix")
+        } catch (failure: Exception) {
+            if (failure is CompanionHttpException && failure.status == 400 && !legacyPayload) {
+                legacyPayload = true
+                return tick()
+            }
             failedCount++
-            if (loggedVia.isNotEmpty() || failedCount == 1) DiagnosticLog.record("GPS send failed: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(80)}")
+            if (loggedVia.isNotEmpty() || failedCount == 1) DiagnosticLog.record("GPS send failed: ${failure.javaClass.simpleName}: ${failure.message.orEmpty().take(80)}")
             loggedVia = ""
             update("Waiting for StarPilot or a fresh GPS fix")
-        }
-        val now = SystemClock.elapsedRealtime()
-        if (now - summaryAt >= 5 * 60_000L) {
-            DiagnosticLog.record("GPS last 5 min: sent $sentCount, failed $failedCount, accuracy ${latest?.accuracy?.toInt() ?: -1} m, route ${loggedVia.ifEmpty { "none" }}")
-            summaryAt = now; sentCount = 0; failedCount = 0
+        } finally {
+            if (now - summaryAt >= 5 * 60_000L) {
+                DiagnosticLog.record("GPS last 5 min: sent $sentCount, failed $failedCount, route ${loggedVia.ifEmpty { "none" }}")
+                summaryAt = now; sentCount = 0; failedCount = 0
+            }
         }
     }
-    // Build from the newest measurement after waiting for a connection/transport lock.
-    private fun latestBody(): Pair<Long, ByteArray> {
+    /** Asks comma whether a drive is on without the GPS receiver; also reconnects Bluetooth after a drop. */
+    private fun checkStatus() {
+        val reply = try { sender.get(PhoneGps.PATH, deadlineSeconds = 5) } catch (_: Exception) { return duty.unanswered(SystemClock.elapsedRealtime()) }
+        if (stopped) return
+        val now = SystemClock.elapsedRealtime()
+        if (reply.has("driving")) duty.answered(now, reply.optBoolean("driving", true)) else duty.statusUnsupported(now)
+    }
+    private fun latestBody(serverMonoTimeNs: Long?): Pair<Long, ByteArray> {
         check(!stopped)
-        val location = latest ?: error("Waiting for GPS")
-        val age = (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000
-        val payload = PhoneGps.payload(PhoneGps.Fix(location.latitude, location.longitude, location.accuracy, location.time,
-            location.altitude.takeIf { location.hasAltitude() }, location.verticalAccuracyMeters.takeIf { location.hasVerticalAccuracy() },
-            location.speed.takeIf { location.hasSpeed() }, location.speedAccuracyMetersPerSecond.takeIf { location.hasSpeedAccuracy() },
-            location.bearing.takeIf { location.hasBearing() }, location.bearingAccuracyDegrees.takeIf { location.hasBearingAccuracy() }), age)
+        val (sequence, payload) = stream.payload(SystemClock.elapsedRealtimeNanos(), !legacyPayload, serverMonoTimeNs)
             ?: error("Waiting for fresh GPS")
-        return location.elapsedRealtimeNanos to JSONObject(payload).toString().toByteArray()
-    }
-    private fun send(): Long {
-        val ble = BleTransport.active?.takeIf { it.open }
-        if (ble != null) resetBluetoothBackoff() else lan()?.let { via = "local network"; return it }
-        try {
-            val transport = ble ?: bluetooth() ?: error("StarPilot unavailable")
-            via = if (transport === own) "Bluetooth (GPS-owned link)" else "Bluetooth (shared link, opened by ${transport.purpose})"
-            // request() uses the same monitor; no other request can queue between
-            // dating the latest fix and starting its Bluetooth transmission.
-            return synchronized(transport) {
-                val (stamp, body) = latestBody()
-                val response = transport.request(JSONObject().put("method", "POST").put("path", PhoneGps.PATH)
-                    .put("headers", JSONObject().put("content-type", "application/json")).put("body", Base64.getEncoder().encodeToString(body)))
-                require(response.getInt("status") == 200)
-                stamp
-            }
-        } catch (error: Exception) {
-            // A failed Bluetooth delivery must not block an available local link.
-            lan()?.let { via = "local network"; return it }
-            throw error
-        }
-    }
-    /** Galaxy Wi-Fi or the home network comma was last found on. A failed link waits before it is tried again. */
-    private fun lan(): Long? {
-        val now = SystemClock.elapsedRealtime()
-        if (now < lanRetryAt) return null
-        val (network, origin) = Networks.commaLan(this) ?: return null
-        return try { post(network, origin).also { resetBluetoothBackoff() } } catch (e: IOException) {
-            DiagnosticLog.record("GPS local network send failed (${e.javaClass.simpleName}); retrying it in ${PhoneGps.LAN_RETRY_MS / 1000}s")
-            lanRetryAt = now + PhoneGps.LAN_RETRY_MS; null
-        }
-    }
-    private fun resetBluetoothBackoff() { bluetoothDelay = PhoneGps.BLUETOOTH_RETRY_MIN_MS; nextBluetoothAt = 0L }
-    /** Opens Bluetooth only when no other part of the app holds or is opening the connection; failures back off up to 1 min. */
-    private fun bluetooth(): BleTransport? {
-        if (BleTransport.active != null || BleTransport.busy || SystemClock.elapsedRealtime() < nextBluetoothAt) return null
-        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return null
-        if (getSystemService(android.bluetooth.BluetoothManager::class.java).adapter?.isEnabled != true) return null
-        val pairing = PairingStore(this)
-        val key = pairing.load() ?: return null
-        val address = pairing.deviceAddress() ?: return null
-        DiagnosticLog.record("Phone GPS: opening Bluetooth to send location")
-        val transport = BleTransport(this, key).apply { purpose = "phone GPS" }
-        return try {
-            transport.connect(address, PhoneGps.BLUETOOTH_CONNECT_SECONDS); own = transport; resetBluetoothBackoff(); transport
-        } catch (_: Exception) {
-            transport.close()
-            nextBluetoothAt = SystemClock.elapsedRealtime() + bluetoothDelay
-            DiagnosticLog.record("Phone GPS: Bluetooth unavailable; next try in ${bluetoothDelay / 1000}s")
-            bluetoothDelay = PhoneGps.nextBluetoothRetry(bluetoothDelay)
-            null
-        }
-    }
-    private fun post(network: android.net.Network, origin: String): Long {
-        if (origin != cookieOrigin) { cookie = ""; cookieOrigin = origin }
-        for (attempt in 0..1) {
-            if (cookie.isEmpty()) cookie = open(network, origin, "/api/auth/session").run {
-                try { getHeaderField("Set-Cookie")?.substringBefore(';') ?: "" } finally { disconnect() }
-            }
-            val connection = open(network, origin, PhoneGps.PATH)
-            try {
-                connection.requestMethod = "POST"; connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                val (stamp, body) = latestBody()
-                connection.outputStream.use { it.write(body) }
-                if (connection.responseCode == 200) return stamp
-                if (connection.responseCode != 401) error("Galaxy rejected the location")
-            } finally { connection.disconnect() }
-            cookie = ""
-        }
-        error("Galaxy session unavailable")
-    }
-    private fun open(network: android.net.Network, origin: String, path: String) = (network.openConnection(URL(origin + path)) as HttpURLConnection).apply {
-        connectTimeout = 2000; readTimeout = 2000; instanceFollowRedirects = false
-        setRequestProperty("Origin", origin)
-        if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+        return sequence to JSONObject(payload).toString().toByteArray()
     }
     private fun notification(text: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -200,9 +207,12 @@ class PhoneGpsService : Service(), LocationListener {
     override fun onDestroy() {
         DiagnosticLog.record("GPS sharing stopped")
         stopped = true
-        executor.shutdownNow()
+        running = false
+        runCatching { unregisterReceiver(nearby) }
+        runCatching { Networks.manager(this).unregisterNetworkCallback(network) }
         getSystemService(LocationManager::class.java).removeUpdates(this)
-        own?.close()
+        runCatching { executor.execute { sender.close() } }
+        executor.shutdown()
         super.onDestroy()
     }
 }
