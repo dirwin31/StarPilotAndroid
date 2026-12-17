@@ -1948,9 +1948,24 @@ class MainActivity : Activity() {
         if (enabled) startForegroundService(Intent(this, UplinkService::class.java))
         else stopService(Intent(this, UplinkService::class.java))
     }
-    private fun openNavigationNotificationAccess() {
-        runCatching { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+    private var accessPending: (() -> Unit)? = null
+    private fun openNavigationNotificationAccess() = runCatching { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            .onSuccess { Toast.makeText(this, "In the list, tap Galaxy, turn on Allow notification access, then tap Allow.", Toast.LENGTH_LONG).show() }
             .onFailure { message("Could not open notification access settings. Open Android Settings and allow Galaxy notification access to share navigation.") }
+            .isSuccess
+    private fun requestNotificationAccess(granted: () -> Unit) {
+        accessPending = granted
+        if (!openNavigationNotificationAccess()) accessPending = null
+    }
+    private fun notificationAccessReturned() {
+        val granted = accessPending ?: return
+        accessPending = null
+        if (!NavigationNotificationListener.hasAccess(this)) {
+            message("Galaxy doesn't have notification access yet. Tap Notification access under Phone sharing. In the list, tap Galaxy, turn on Allow notification access, then tap Allow.")
+            return
+        }
+        runCatching { NavigationNotificationListener.refresh(this) }
+        granted()
     }
     private fun setPhoneNavigation(enabled: Boolean) {
         val navigationPrefs = NavigationNotificationListener.preferences(this)
@@ -1965,11 +1980,9 @@ class MainActivity : Activity() {
         runCatching { NavigationNotificationListener.refresh(this) }.onFailure {
             message("Could not reconnect the navigation listener. Check Galaxy notification access in Android settings.")
         }
-        if (enabled && !NavigationNotificationListener.hasAccess(this)) {
-            message("Navigation sharing is waiting for notification access. Allow Galaxy in Android settings; if access is denied, use Notification access under Phone sharing to retry.")
-            openNavigationNotificationAccess()
-        } else message(if (enabled) "Navigation sharing enabled. Connect to StarPilot and enable Use phone navigation there. Notification details shows detection and delivery status."
-            else "Navigation sharing stopped.")
+        val shared = "Navigation sharing enabled. Connect to StarPilot and enable Use phone navigation there. Notification details shows detection and delivery status."
+        if (enabled && !NavigationNotificationListener.hasAccess(this)) requestNotificationAccess { message(shared) }
+        else message(if (enabled) shared else "Navigation sharing stopped.")
     }
     private fun setPhoneNotifications(enabled: Boolean) {
         val navigationPrefs = NavigationNotificationListener.preferences(this)
@@ -1987,14 +2000,12 @@ class MainActivity : Activity() {
         runCatching { NavigationNotificationListener.refresh(this) }.onFailure {
             message("Could not reconnect the notification listener. Check Galaxy notification access in Android settings.")
         }
-        if (enabled && !NavigationNotificationListener.hasAccess(this)) {
-            message("Notification sharing is waiting for notification access. Allow Galaxy in Android settings; if access is denied, use Notification access under Phone sharing to retry.")
-            openNavigationNotificationAccess()
-        } else message(if (enabled) "Notification sharing enabled. Choose apps in Galaxy → Toggles → Phone on StarPilot. Notification details shows delivery status."
-            else "Notification sharing stopped.")
+        val shared = "Notification sharing enabled. Choose apps in Galaxy → Toggles → Phone on StarPilot. Notification details shows delivery status."
+        if (enabled && !NavigationNotificationListener.hasAccess(this)) requestNotificationAccess { message(shared) }
+        else message(if (enabled) shared else "Notification sharing stopped.")
     }
     private fun sendTestNotification(access: Boolean) {
-        if (!access) { message("Allow Galaxy notification access first, so it can share the test."); openNavigationNotificationAccess(); return }
+        if (!access) { requestNotificationAccess { sendTestNotification(true) }; return }
         if (!PhoneNotificationForwarder.postTest(this)) {
             if (Build.VERSION.SDK_INT >= 33) requestFeaturePermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 8, "Notifications")
             else message("Allow notifications for Galaxy in Android settings so it can post a test.")
@@ -2321,7 +2332,7 @@ class MainActivity : Activity() {
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Deprecated("Legacy back handling for API 26–32") override fun onBackPressed() = navigateBack()
     override fun onResume() {
-        super.onResume(); resumed = true; if (standalone) return; PendingShare.deliver(this); recovery.resumed(); GalaxyUpdates.checkAsync(this) {}; Distribution.checkAsync(this); checkMusicBond()
+        super.onResume(); resumed = true; notificationAccessReturned(); if (standalone) return; PendingShare.deliver(this); recovery.resumed(); GalaxyUpdates.checkAsync(this) {}; Distribution.checkAsync(this); checkMusicBond()
         Distribution.resume(this)
     }
     override fun onPause() { resumed = false; super.onPause() }
