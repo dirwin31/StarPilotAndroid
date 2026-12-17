@@ -1,5 +1,6 @@
 package com.starpilot.galaxy
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.app.*
 import android.content.Intent
@@ -108,6 +109,7 @@ class PhoneGpsService : Service(), LocationListener {
         return START_STICKY
     }
     /** Worker only. The receiver runs only while StarPilot is near and driving. */
+    @SuppressLint("MissingPermission") // A revoked permission throws SecurityException, caught below.
     private fun listen(on: Boolean) {
         val manager = getSystemService(LocationManager::class.java)
         if (on) {
