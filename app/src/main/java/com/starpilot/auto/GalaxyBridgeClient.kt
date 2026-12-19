@@ -29,12 +29,18 @@ internal class GalaxyBridgeClient(private val context: Context) : Closeable {
         const val SERVICE_CLASS = "link.firestar.companion.GalaxyBridgeService"
         const val HELLO = 1
         const val REQUEST = 2
-        const val PROTOCOL_VERSION = 1
+        /** Highest protocol this companion speaks; 2 adds navigation and the driving scene. */
+        const val PROTOCOL_VERSION = 2
+        const val NAVIGATION_VERSION = 2
+        const val UPDATE_FOR_NAVIGATION = "Update Galaxy on your phone when parked to use navigation."
     }
 
     @Volatile var lastTransport: String = "Not connected yet"
         private set
     @Volatile var isConnected: Boolean = false
+        private set
+    /** Protocol the phone's Galaxy app answered with; 0 until the first handshake. */
+    @Volatile var remoteVersion: Int = 0
         private set
     private val ids = AtomicInteger()
     private val pending = ConcurrentHashMap<Int, CompletableFuture<Bundle>>()
@@ -140,16 +146,17 @@ internal class GalaxyBridgeClient(private val context: Context) : Closeable {
         } finally { pending.remove(id) }
     }
 
-    fun request(path: String, payload: JSONObject?): JSONObject {
+    fun request(path: String, payload: JSONObject?, minVersion: Int = 1, timeoutSeconds: Long = 100): JSONObject {
         require(path.startsWith("/api/") && !path.contains("..")) { "Invalid Galaxy request" }
-        handshake()
+        val remote = handshake()
+        if (remote < minVersion) throw IOException(UPDATE_FOR_NAVIGATION)
         val result = exchange(REQUEST, Bundle().apply {
-            putInt("version", PROTOCOL_VERSION)
+            putInt("version", minOf(remote, PROTOCOL_VERSION))
             putString("method", if (payload == null) "GET" else "POST")
             putString("path", path)
             if (payload != null) putString("body", payload.toString())
             putString("commandId", java.util.UUID.randomUUID().toString())
-        }, 100)
+        }, timeoutSeconds)
         val error = result.getString("error")
         if (error != null) throw IOException(error)
         lastTransport = result.getString("transport") ?: "Galaxy app"
@@ -159,7 +166,8 @@ internal class GalaxyBridgeClient(private val context: Context) : Closeable {
     internal fun handshake(): Int {
         val hello = exchange(HELLO, Bundle().apply { putInt("version", PROTOCOL_VERSION) })
         val version = hello.getInt("version", 0)
-        if (version < PROTOCOL_VERSION) throw IOException("Update Galaxy on your phone when parked.")
+        if (version < 1) throw IOException("Update Galaxy on your phone when parked.")
+        remoteVersion = version
         isConnected = true
         return version
     }

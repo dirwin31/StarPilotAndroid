@@ -7,6 +7,13 @@ import android.os.Looper
 import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
+import androidx.car.app.ScreenManager
+import android.content.res.Configuration
+import com.starpilot.auto.nav.GeoIntent
+import com.starpilot.auto.nav.NavController
+import com.starpilot.auto.nav.NavRequest
+import com.starpilot.auto.nav.NavScreen
+import com.starpilot.auto.nav.SearchScreen
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.constraints.ConstraintManager
@@ -43,17 +50,58 @@ class GalaxyCarAppService : CarAppService() {
             HostValidator.Builder(this).addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample).build()
         }
     override fun onCreateSession(): Session = object : Session() {
-        private val api by lazy { CarGalaxyApi(carContext) }
+        private var controller: NavController? = null
+        private var root: NavScreen? = null
+
         override fun onCreateScreen(intent: Intent): Screen {
-            lifecycle.addObserver(LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_DESTROY) api.close()
-            })
-            return GalaxyCarScreen(carContext, "home", api)
+            val nav = NavController(carContext, lifecycle)
+            val screen = NavScreen(carContext, nav)
+            controller = nav
+            root = screen
+            val request = navigationRequest(intent) ?: return screen
+            return when (request) {
+                is NavRequest.Place -> { nav.select(request.place) { error -> error?.let { toast(it) } }; screen }
+                is NavRequest.Query -> {
+                    // Deep link: the map stays underneath so Back returns to it.
+                    carContext.getCarService(ScreenManager::class.java).push(screen)
+                    SearchScreen(carContext, nav, request.text)
+                }
+            }
         }
+
+        override fun onNewIntent(intent: Intent) {
+            val nav = controller ?: return
+            when (val request = navigationRequest(intent)) {
+                is NavRequest.Place -> {
+                    carContext.getCarService(ScreenManager::class.java).popToRoot()
+                    nav.select(request.place) { error -> error?.let { toast(it) } }
+                }
+                is NavRequest.Query -> {
+                    carContext.getCarService(ScreenManager::class.java).popToRoot()
+                    root?.openSearch(request.text)
+                }
+                null -> Unit
+            }
+        }
+
+        override fun onCarConfigurationChanged(newConfiguration: Configuration) {
+            root?.invalidate()
+        }
+
+        private fun toast(message: String) = CarToast.makeText(carContext, message.take(120), CarToast.LENGTH_LONG).show()
+
+        private fun navigationRequest(intent: Intent): NavRequest? =
+            if (intent.action == CarContext.ACTION_NAVIGATE) GeoIntent.parse(intent.dataString) else null
     }
 }
 
-private class GalaxyCarScreen(context: CarContext, private val page: String, private val api: CarGalaxyApi) : Screen(context) {
+internal class GalaxyCarScreen(
+    context: CarContext,
+    private val page: String,
+    private val api: CarGalaxyApi,
+    /** Opened from the navigation map: plain lists with Back instead of the tabbed home. */
+    private val embedded: Boolean = false
+) : Screen(context) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private var snapshot: JSONObject? = null
@@ -64,7 +112,7 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
     private var loading = false
     private var generation = 0
     private var settingsPage = 0
-    private var activeTab = if (context.carAppApiLevel >= 6 && QuickToggles.load(context).isNotEmpty()) "quick" else "home"
+    private var activeTab = if (!embedded && context.carAppApiLevel >= 6 && QuickToggles.load(context).isNotEmpty()) "quick" else "home"
     private var quick: List<QuickTile>? = null
     private var quickError: String? = null
     private var quickLoading = false
@@ -201,7 +249,7 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
     }
 
     private fun homeTemplate(): Template {
-        if (activeTab == "quick" && carContext.carAppApiLevel >= 6) return tabs(quickTemplate(false))
+        if (activeTab == "quick" && carContext.carAppApiLevel >= 6 && !embedded) return tabs(quickTemplate(false))
         val list = ItemList.Builder()
         when (activeTab) {
             "home" -> addOverview(list)
@@ -213,11 +261,11 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
             }
         }
         if (api.isTestMode) list.addItem(row("Exit Test Mode", "Try the Galaxy app connection") { switchMode(false) })
-        if (carContext.carAppApiLevel < 6) {
+        if (carContext.carAppApiLevel < 6 || embedded) {
             list.addItem(row("Quick toggles", "Your favourite switches") { open("quick") })
             list.addItem(row("Device Health", "Model and device status") { open("monitor") })
             list.addItem(row("Toggles", "Galaxy settings by category") { open("sections") })
-            return ListTemplate.Builder().setTitle("Galaxy").setHeaderAction(Action.APP_ICON)
+            return ListTemplate.Builder().setTitle("Galaxy").setHeaderAction(if (embedded) Action.BACK else Action.APP_ICON)
                 .setSingleList(list.build()).build()
         }
         return tabs(ListTemplate.Builder().setSingleList(list.build()).build())
@@ -536,9 +584,9 @@ private class GalaxyCarScreen(context: CarContext, private val page: String, pri
 
     private fun open(name: String) {
         // Preserve the section for Back; older hosts also have a separate Controls screen.
-        val maxDepth = if (carContext.carAppApiLevel < 6) 4 else 3
+        val maxDepth = if (embedded) 5 else if (carContext.carAppApiLevel < 6) 4 else 3
         if (screenManager.stackSize >= maxDepth) screenManager.pop()
-        screenManager.push(GalaxyCarScreen(carContext, name, api))
+        screenManager.push(GalaxyCarScreen(carContext, name, api, embedded))
     }
 
     private fun visibleHomeReadings(): String = when (activeTab) {
@@ -705,7 +753,12 @@ private class GalaxyCarConfirmationScreen(
 }
 
 internal class CarGalaxyApi(private val context: Context) {
+    companion object {
+        fun isNavigationPath(path: String) = path.startsWith("/api/navigation/") || path == "/api/drive/scene"
+    }
     val isTestMode: Boolean get() = ReviewMode.isActive(context)
+    /** Android Auto's test drive (NF-7): navigation and the scene come from the simulated drive. */
+    @Volatile var simulate: Boolean = false
     val hasCompanionConnection: Boolean get() = bridge.isConnected
     private val bridge = GalaxyBridgeClient(context)
     private val demo by lazy { CarReviewDemo(context) }
@@ -721,13 +774,18 @@ internal class CarGalaxyApi(private val context: Context) {
             .optBoolean("saved")) { "Galaxy did not confirm the change." }
     }
 
-    @Synchronized private fun request(path: String, payload: JSONObject?): JSONObject {
-        if (ReviewMode.isActive(context)) {
-            lastTransport = "Offline demo"
+    fun get(path: String, timeoutSeconds: Long) = request(path, null, timeoutSeconds)
+
+    /** Demo answers are serialized by CarReviewDemo; the bridge client is safe to call from several workers. */
+    private fun request(path: String, payload: JSONObject?, timeoutSeconds: Long = 100): JSONObject {
+        val navigation = isNavigationPath(path)
+        if (ReviewMode.isActive(context) || (simulate && navigation)) {
+            lastTransport = if (simulate && !ReviewMode.isActive(context)) "Test drive" else "Offline demo"
             return demo.request(path, payload)
         }
-        return bridge.request(path, payload).also { lastTransport = bridge.lastTransport }
+        return bridge.request(path, payload, if (navigation) GalaxyBridgeClient.NAVIGATION_VERSION else 1, timeoutSeconds)
+            .also { lastTransport = bridge.lastTransport }
     }
 
-    @Synchronized fun close() = bridge.close()
+    fun close() = bridge.close()
 }

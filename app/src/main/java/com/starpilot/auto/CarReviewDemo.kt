@@ -9,8 +9,10 @@ import java.util.UUID
 internal class CarReviewDemo(private val context: Context) {
     private val pending = mutableMapOf<String, Triple<String, Int, String>>()
     private val pages = mutableMapOf<String, JSONObject>()
+    private val drive by lazy { com.starpilot.auto.nav.DemoDrive { android.os.SystemClock.elapsedRealtime() } }
 
     @Synchronized fun request(path: String, payload: JSONObject?): JSONObject {
+        if (CarGalaxyApi.isNavigationPath(path)) return drive.request(path, payload)
         if (path == "/api/settings/preview") {
             val body = requireNotNull(payload)
             val view = body.getString("view")

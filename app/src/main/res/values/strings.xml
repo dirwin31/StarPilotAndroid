@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Galaxy: AA</string>
-    <string name="review_subtitle">Android Auto Plugin</string>
+    <string name="review_subtitle">Android Auto navigation</string>
     <string name="review_connection_heading">Galaxy connection</string>
     <string name="review_checking">Checking…</string>
     <string name="review_checking_detail">Verifying the secure bridge</string>
@@ -15,11 +15,16 @@
     <string name="review_open_galaxy">Open Galaxy</string>
     <string name="review_get_galaxy">Get Galaxy</string>
     <string name="review_mode_heading">Test Mode</string>
-    <string name="review_mode_intro">Explore Android Auto with sample data. No account or StarPilot hardware is required.</string>
+    <string name="review_mode_intro">Explore Android Auto with a simulated StarPilot drive: navigation, the bird\'s-eye map and sample controls. No account or StarPilot hardware is required.</string>
     <string name="review_mode_active">Test Mode is on. Connect to Android Auto to explore sample controls.</string>
     <string name="enter_test_mode">Enable Test Mode</string>
     <string name="exit_test_mode">Exit Test Mode</string>
-    <string name="review_car_hint">Connect your phone to Android Auto to open Galaxy: AA on your dashboard.</string>
+    <string name="review_car_hint">Connect your phone to Android Auto and open Galaxy: AA from the navigation apps on your dashboard.</string>
+    <string name="nav_heading">Navigation</string>
+    <string name="nav_intro">StarPilot plans the route and gives turn-by-turn directions. The car screen shows a bird\'s-eye map of the road as openpilot sees it: lane lines, the planned path and nearby cars, drawn as a map, never camera video.</string>
+    <string name="nav_permissions_ready">Location and notifications are allowed. The map follows your phone\'s GPS between StarPilot updates.</string>
+    <string name="nav_permissions_missing">Allow location so the map follows your car smoothly, and notifications for upcoming turns.</string>
+    <string name="nav_allow">Allow location and notifications</string>
     <string name="quick_heading">Quick toggles</string>
     <string name="quick_empty">Pick up to 6 On/Off settings to show as one-tap tiles in Android Auto.</string>
     <string name="quick_choose">Choose quick toggles</string>

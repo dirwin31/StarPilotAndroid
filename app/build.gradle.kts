@@ -12,8 +12,8 @@ android {
         applicationId = "com.starpilot.auto"
         minSdk = 26
         targetSdk = 36
-        versionCode = 40
-        versionName = "7.0.0.5"
+        versionCode = 41
+        versionName = "7.1.0.0"
         buildConfigField("String", "PRIMARY_SIGNER_SHA256", "\"$primarySignerSha256\"")
     }
     signingConfigs {
@@ -38,4 +38,5 @@ dependencies {
     implementation("androidx.car.app:app-projected:1.7.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.17")
 }
