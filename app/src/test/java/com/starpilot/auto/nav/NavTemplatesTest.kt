@@ -54,6 +54,9 @@ class NavTemplatesTest {
 
     @Test fun connectingAndIdleShowMessages() {
         assertTrue(template().navigationInfo is MessageInfo)
+        controller.error = "Galaxy app did not respond."
+        assertEquals("Try demo", template().actionStrip!!.actions[0].title.toString())
+        controller.error = null
         controller.applyStatus(status(""""status":"noDestination","destination":null,"instruction":null"""))
         val idle = template()
         assertTrue(idle.navigationInfo is MessageInfo)

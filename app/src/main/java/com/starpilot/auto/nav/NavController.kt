@@ -77,7 +77,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
     var scene: DriveScene = DriveScene.OFFLINE
         internal set
     var error: String? = null
-        private set
+        internal set
     /** Android Auto asked us to stop because another app started navigating (NF-5). */
     var hostStopped = false
         private set
