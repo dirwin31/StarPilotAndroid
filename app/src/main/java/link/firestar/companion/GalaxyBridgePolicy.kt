@@ -23,7 +23,8 @@ internal object GalaxyBridgePolicy {
         val validPage = path.startsWith("/api/settings/pages/") && page.matches(Regex("[A-Za-z0-9_/-]{1,80}")) &&
             !page.contains("..") && !page.contains("//")
         val navigation = path == "/api/navigation/status" || path.matches(Regex("/api/navigation/status\\?routeKey=[0-9a-f]{16}"))
-        val read = path in setOf("/api/system/monitor", "/api/models/status", "/api/drive/scene") || stats || validPage || navigation
+        val roads = path.matches(Regex("/api/drive/roads\\?latitude=-?\\d{1,2}\\.\\d{1,6}&longitude=-?\\d{1,3}\\.\\d{1,6}&radius=\\d{3,4}"))
+        val read = path in setOf("/api/system/monitor", "/api/models/status", "/api/drive/scene") || stats || validPage || navigation || roads
         val write = path in setOf("/api/settings/preview", "/api/settings/confirm", "/api/navigation/search", "/api/navigation/action")
         return method == "GET" && read || method == "POST" && write
     }
