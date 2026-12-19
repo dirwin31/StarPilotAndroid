@@ -1,5 +1,6 @@
 package com.starpilot.auto.nav
 
+import com.starpilot.auto.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -71,7 +72,8 @@ internal class DriveScene(
         private fun JSONObject.optFloatOrNull(key: String): Float? =
             if (isNull(key)) null else optDouble(key, Double.NaN).toFloat().takeIf { it.isFinite() }
 
-        fun parse(json: JSONObject, nowMillis: Long): DriveScene {
+        /** [detected] keeps the camera detector's objects; release builds leave them out. */
+        fun parse(json: JSONObject, nowMillis: Long, detected: Boolean = BuildConfig.DETECTED_OBJECTS): DriveScene {
             if (!json.optBoolean("live")) return OFFLINE
             val engaged = json.optJSONObject("engaged") ?: JSONObject()
             val cruise = json.optJSONObject("cruise") ?: JSONObject()
@@ -82,7 +84,7 @@ internal class DriveScene(
             }?.takeIf { it.text1.isNotBlank() || it.text2.isNotBlank() }
             val leads = json.optJSONArray("leads")
             val cars = json.optJSONArray("cars")
-            val objects = json.optJSONArray("objects")
+            val objects = json.optJSONArray("objects")?.takeIf { detected }
             return DriveScene(
                 live = true,
                 speed = json.optDouble("speed", 0.0).toFloat().takeIf { it.isFinite() } ?: 0f,

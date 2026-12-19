@@ -762,6 +762,7 @@ private class GalaxyCarConfirmationScreen(
 
 internal class CarGalaxyApi(private val context: Context) {
     companion object {
+        const val PARKED_ONLY = "Settings change how openpilot drives. Change them when parked."
         fun isNavigationPath(path: String) = path.startsWith("/api/navigation/") || path == "/api/drive/scene"
     }
     val isTestMode: Boolean get() = ReviewMode.isActive(context)
@@ -774,15 +775,24 @@ internal class CarGalaxyApi(private val context: Context) {
         private set
     fun get(path: String) = request(path, null)
     fun post(path: String, payload: JSONObject) = request(path, payload)
-    fun preview(view: String, row: Int, selection: String): JSONObject =
-        post("/api/settings/preview", JSONObject().put("view", view).put("row", row).put("value", selection))
+    fun preview(view: String, row: Int, selection: String): JSONObject {
+        requireParked()
+        return post("/api/settings/preview", JSONObject().put("view", view).put("row", row).put("value", selection))
+    }
 
     fun confirm(intent: String, page: String) {
+        requireParked()
         check(post("/api/settings/confirm", JSONObject().put("intent", intent).put("confirmed", true).put("page", page))
             .optBoolean("saved")) { "Galaxy did not confirm the change." }
     }
 
     fun get(path: String, timeoutSeconds: Long) = request(path, null, timeoutSeconds)
+
+    /** Settings change how openpilot drives, so they change only with the car in Park or switched off; unknown counts as driving. */
+    private fun requireParked() {
+        val scene = request("/api/drive/scene", null, 10)
+        check(!scene.optBoolean("live") || scene.optString("gear") == "park") { PARKED_ONLY }
+    }
 
     /** Demo answers are serialized by CarReviewDemo; the bridge client is safe to call from several workers. */
     private fun request(path: String, payload: JSONObject?, timeoutSeconds: Long = 100): JSONObject {

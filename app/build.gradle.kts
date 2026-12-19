@@ -15,6 +15,9 @@ android {
         versionCode = 41
         versionName = "7.1.0.0"
         buildConfigField("String", "PRIMARY_SIGNER_SHA256", "\"$primarySignerSha256\"")
+        // People, cyclists and light colours from the comma's camera object detector; off in release so the car screen
+        // shows only map and driving data (Android Auto NF-2).
+        buildConfigField("boolean", "DETECTED_OBJECTS", "false")
     }
     signingConfigs {
         create("upload") {
@@ -25,6 +28,9 @@ android {
         }
     }
     buildTypes {
+        getByName("debug") {
+            buildConfigField("boolean", "DETECTED_OBJECTS", "true")
+        }
         getByName("release") {
             if (System.getenv("COMPANION_UPLOAD_KEY_PASSWORD") != null) signingConfig = signingConfigs.getByName("upload")
         }

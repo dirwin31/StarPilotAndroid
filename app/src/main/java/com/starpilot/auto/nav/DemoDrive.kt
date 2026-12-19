@@ -82,7 +82,11 @@ internal class DemoDrive(private val clock: () -> Long) {
         return build(listOf(at(0.0, 0.0), at(520.0, 0.0), at(520.0, 380.0), at(-140.0, 380.0), at(-140.0, 0.0)), closed = true)
     }
 
+    /** Parked in Park until a route starts, so Test Mode shows settings both editable and locked while driving. */
+    private val parked: Boolean get() = destination == null
+
     private fun distanceAlong(now: Long): Double {
+        if (parked) return startS
         val s = startS + SPEED * (now - startedAt) / 1000.0
         return if (track.closed) s % track.length else s.coerceAtMost(track.length)
     }
@@ -274,11 +278,11 @@ internal class DemoDrive(private val clock: () -> Long) {
         val lanes = JSONArray()
         listOf(-1.5 * LANE_WIDTH to 0.45, -0.5 * LANE_WIDTH to 0.95, 0.5 * LANE_WIDTH to 0.95, 1.5 * LANE_WIDTH to 0.6)
             .forEach { (offset, p) -> lanes.put(curve(offset).put("p", p)) }
-        val leadD = 24 + 8 * sin(t / 5)
+        val leadD = if (parked) 9.0 else 24 + 8 * sin(t / 5)
         val sideD = 6 + 11 * sin(t / 7)
         val cars = JSONArray().put(JSONObject().put("id", 1).put("d", sideD).put("y", LANE_WIDTH - k * sideD * sideD / 2).put("vRel", 1.5 * cos(t / 7)))
         if ((t % 20) < 13) cars.put(JSONObject().put("id", 2).put("d", 38 + 6 * sin(t / 3)).put("y", -LANE_WIDTH - k * 1400).put("vRel", -0.4))
-        val turning = abs(k) > 0.004
+        val turning = !parked && abs(k) > 0.004
         val objects = JSONArray()
         var stop: JSONObject? = null
         fun side(at: Double, right: Double) = right - k * at * at / 2
@@ -288,7 +292,7 @@ internal class DemoDrive(private val clock: () -> Long) {
             if (d > 75 || 60 + 130.0 * street > track.length) break
             if (street % 3 == 0) {
                 // The light itself comes from the map (roads); openpilot stops for it until the car gets close.
-                if (d > 40 && stop == null) stop = JSONObject().put("d", d - 4).put("should", true)
+                if (!parked && d > 40 && stop == null) stop = JSONObject().put("d", d - 4).put("should", true)
             } else {
                 objects.put(JSONObject().put("kind", "person").put("d", d - 3).put("y", side(d - 3, 2 * LANE_WIDTH + 2.2)).put("lamp", JSONObject.NULL))
                 objects.put(JSONObject().put("kind", "person").put("d", d + 4).put("y", side(d + 4, -2 * LANE_WIDTH - 2.6)).put("lamp", JSONObject.NULL))
@@ -300,20 +304,21 @@ internal class DemoDrive(private val clock: () -> Long) {
         val dest = destination
         val streetIndex = track.turns.count { it.first <= s }
         return JSONObject().put("version", 1).put("live", true).put("ageMs", 40)
-            .put("speed", SPEED).put("accel", 0.1).put("yawRate", k * SPEED).put("steeringDeg", Math.toDegrees(k * 2.7 * 15))
-            .put("standstill", false).put("gear", "drive")
-            .put("cruise", JSONObject().put("enabled", true).put("set", 15.6))
+            .put("speed", if (parked) 0.0 else SPEED).put("accel", if (parked) 0.0 else 0.1).put("yawRate", if (parked) 0.0 else k * SPEED)
+            .put("steeringDeg", if (parked) 0.0 else Math.toDegrees(k * 2.7 * 15))
+            .put("standstill", parked).put("gear", if (parked) "park" else "drive")
+            .put("cruise", JSONObject().put("enabled", !parked).put("set", 15.6))
             .put("blinker", JSONObject().put("left", turning && k > 0).put("right", turning && k < 0))
             .put("blindspot", JSONObject().put("left", false).put("right", sideD < 3))
-            .put("engaged", JSONObject().put("enabled", true).put("active", true).put("lat", true).put("long", true).put("experimental", false))
+            .put("engaged", JSONObject().put("enabled", !parked).put("active", !parked).put("lat", !parked).put("long", !parked).put("experimental", false))
             .put("alert", JSONObject.NULL)
             .put("speedLimit", 13.41).put("advisory", if (turning) 8.9 else JSONObject.NULL)
             .put("road", if (dest == null) street(streetIndex) else street(streetIndex))
             .put("lanes", lanes)
             .put("edges", JSONArray().put(curve(-2 * LANE_WIDTH).put("std", 0.4)).put(curve(2 * LANE_WIDTH).put("std", 0.5)))
             .put("path", curve(0.0))
-            .put("leads", JSONArray().put(JSONObject().put("d", leadD).put("y", -k * leadD * leadD / 2).put("v", SPEED + 1.6 * cos(t / 5))
-                .put("vRel", 1.6 * cos(t / 5)).put("source", "radar")))
+            .put("leads", JSONArray().put(JSONObject().put("d", leadD).put("y", -k * leadD * leadD / 2)
+                .put("v", if (parked) 0.0 else SPEED + 1.6 * cos(t / 5)).put("vRel", if (parked) 0.0 else 1.6 * cos(t / 5)).put("source", "radar")))
             .put("cars", cars)
             .put("stop", stop ?: JSONObject.NULL)
             .put("objects", objects)
