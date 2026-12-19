@@ -27,6 +27,14 @@ internal object NavIcons {
         else -> R.drawable.ic_maneuver_straight
     }
 
+    /** Where each glyph's stem sits in its 960-wide viewport, so a lane's arrows share one stem. */
+    private val STEM_X = mapOf(
+        R.drawable.ic_maneuver_straight to 480, R.drawable.ic_maneuver_turn_left to 640, R.drawable.ic_maneuver_turn_right to 320,
+        R.drawable.ic_maneuver_turn_slight_left to 560, R.drawable.ic_maneuver_turn_slight_right to 400,
+        R.drawable.ic_maneuver_turn_sharp_left to 680, R.drawable.ic_maneuver_turn_sharp_right to 280,
+        R.drawable.ic_maneuver_u_turn_left to 680
+    )
+
     @DrawableRes
     fun maneuverIcon(type: String?, modifier: String?): Int {
         val left = modifier?.contains("left") == true
@@ -69,8 +77,11 @@ internal object NavIcons {
                 // Dim arrows first so the recommended one sits on top where a lane allows several.
                 directions.sortedBy { lane.active && (lane.activeDirection == null || lane.activeDirection == it) }.forEach { direction ->
                     val chosen = lane.active && (lane.activeDirection == null || lane.activeDirection == direction)
-                    val drawable = ContextCompat.getDrawable(context, turn(direction))?.mutate() ?: return@forEach
-                    drawable.setBounds(i * cell + 4, 4, (i + 1) * cell - 4, cell - 4)
+                    val id = turn(direction)
+                    val drawable = ContextCompat.getDrawable(context, id)?.mutate() ?: return@forEach
+                    val size = cell - 8
+                    val shift = (480 - (STEM_X[id] ?: 480)) * size / 960
+                    drawable.setBounds(i * cell + 4 + shift, 4, i * cell + 4 + shift + size, 4 + size)
                     drawable.alpha = if (chosen) 255 else 90
                     drawable.draw(canvas)
                 }

@@ -88,6 +88,17 @@ class BirdsEyeRenderTest {
         assertTrue("the red lamp is lit", lit > 0)
     }
 
+    @Test fun drawsLaneArrowsOnOneStem() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val lanes = listOf(NavLane(true, listOf("left"), "left"), NavLane(false, listOf("straight"), null),
+            NavLane(true, listOf("straight", "right"), "right"), NavLane(false, listOf("slight right", "sharp right"), null))
+        val icon = requireNotNull(NavIcons.lanes(context, lanes)).icon!!.bitmap!!
+        val big = Bitmap.createBitmap(icon.width * 4, icon.height * 4, Bitmap.Config.ARGB_8888)
+        Canvas(big).apply { drawColor(0xFF1B4D3E.toInt()); drawBitmap(Bitmap.createScaledBitmap(icon, big.width, big.height, true), 0f, 0f, null) }
+        save(big, "lanes-4x.png")
+        assertTrue(colors(big) > 4)
+    }
+
     @Test fun drawsCloseBirdsEyeAndOverviewFrames() {
         val close = frame(dark = true, metersAhead = 60f, guiding = true)
         val overview = frame(dark = false, metersAhead = 800f, guiding = true)

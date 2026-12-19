@@ -444,7 +444,7 @@ internal class BirdsEyeRenderer {
         for (o in scene.objects) items += Item(depthOf(o.d.toDouble(), 0.0)) { marker(canvas, o, p, scene) }
         items.sortByDescending { it.depth }
         for (item in items) item.draw()
-        scene.leads.firstOrNull()?.let { lead ->
+        scene.leads.firstOrNull()?.takeIf { lead -> scene.objects.none { abs(it.d - lead.d) < 10f && abs(it.y - lead.y) < 8f } }?.let { lead ->
             if (!project(lead.d + 2.3, lead.y + 1.3, 1.6)) return@let
             val meters = lead.d + 1.5f
             val label = if (frame.metric) "${meters.roundToInt()} m" else "${((meters * 3.28084f) / 5).roundToInt() * 5} ft"
