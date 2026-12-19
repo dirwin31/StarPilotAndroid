@@ -10,6 +10,8 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -63,6 +65,8 @@ internal class BirdsEyeRenderer {
     private var cx = 0f
     private var cy = 0f
     private var scale = 1f
+    private val roadMatrix = android.graphics.Matrix()
+    private val matrixValues = FloatArray(9)
 
     /** Screen position of a point in the car frame (metres ahead, metres right). */
     private fun sx(right: Float) = cx + right * scale
@@ -90,20 +94,23 @@ internal class BirdsEyeRenderer {
         val ego = frame.ego ?: return
         if (frame.roads.isEmpty()) return
         stroke.pathEffect = null
-        for (pass in 0..1) for (road in frame.roads.sortedByDescending { it.roadClass }) {
+        // East/north metres -> screen is one affine map (rotate to heading-up, scale, place the car), shared by every line.
+        val origin = MapMath.toLocal(ego, frame.roads[0].origin)
+        val h = Math.toRadians(frame.bearing)
+        val c = (cos(h) * scale).toFloat(); val s = (sin(h) * scale).toFloat()
+        val oe = origin[0].toFloat(); val on = origin[1].toFloat()
+        matrixValues[0] = c; matrixValues[1] = -s; matrixValues[2] = cx + oe * c - on * s
+        matrixValues[3] = -s; matrixValues[4] = -c; matrixValues[5] = cy - oe * s - on * c
+        matrixValues[6] = 0f; matrixValues[7] = 0f; matrixValues[8] = 1f
+        roadMatrix.setValues(matrixValues)
+        for (pass in 0..1) for (road in frame.roads) {
             val widthM = when (road.roadClass) { 0 -> 16f; 1 -> 12f; 2 -> 9f; 3 -> 7f; else -> 5f }
             val px = (widthM * scale).coerceIn(2.5f, 34f)
             stroke.strokeWidth = if (pass == 0) px + 3f else px
             stroke.color = if (pass == 0) p.roadCasing else when (road.roadClass) {
                 0 -> p.motorway; 1 -> p.major; else -> p.street
             }
-            path.reset()
-            val origin = MapMath.toLocal(ego, road.origin)
-            for (i in 0 until road.size) {
-                val car = MapMath.carFrame(origin[0] + road.east[i], origin[1] + road.north[i], frame.bearing)
-                val x = sx(car[1].toFloat()); val y = sy(car[0].toFloat())
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
+            road.path.transform(roadMatrix, path)
             canvas.drawPath(path, stroke)
         }
     }

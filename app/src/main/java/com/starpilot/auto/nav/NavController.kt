@@ -66,6 +66,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
     private val statusWorker = Executors.newSingleThreadExecutor()
     private val sceneWorker = Executors.newSingleThreadExecutor()
     private val actionWorker = Executors.newSingleThreadExecutor()
+    private val roadsWorker = Executors.newSingleThreadExecutor()
     private val prefs = carContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val navigationManager = carContext.getCarService(NavigationManager::class.java)
 
@@ -74,7 +75,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
     var route: List<GeoPoint> = emptyList()
         private set
     var scene: DriveScene = DriveScene.OFFLINE
-        private set
+        internal set
     var error: String? = null
         private set
     /** Android Auto asked us to stop because another app started navigating (NF-5). */
@@ -162,7 +163,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         cancelNotification()
         tts?.shutdown()
         tts = null
-        statusWorker.shutdownNow(); sceneWorker.shutdownNow(); actionWorker.shutdownNow()
+        statusWorker.shutdownNow(); sceneWorker.shutdownNow(); actionWorker.shutdownNow(); roadsWorker.shutdownNow()
         api.close()
     }
 
@@ -193,7 +194,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         }
     }
 
-    private fun applyStatus(json: JSONObject) {
+    internal fun applyStatus(json: JSONObject) {
         val next = NavStatus.parse(json, SystemClock.elapsedRealtime())
         if (next.route != null) {
             route = next.route
@@ -453,7 +454,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
 
     // ---------------------------------------------------------------- host callbacks
 
-    private fun stopForHost() {
+    internal fun stopForHost() {
         hostStopped = true
         if (navigating) runCatching { navigationManager.navigationEnded() }
         navigating = false
@@ -468,7 +469,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         refreshTemplate(force = true)
     }
 
-    private fun startTestDrive() {
+    fun startTestDrive() {
         api.simulate = true
         route = emptyList(); routeKey = null; status = null
         CarToast.makeText(carContext, "Test drive: simulated StarPilot drive", CarToast.LENGTH_LONG).show()
@@ -531,6 +532,23 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
 
     // ---------------------------------------------------------------- position
 
+    /** Once per install, ask on the phone for location and notifications if they were never granted (NF-3 needs notifications). */
+    fun requestMissingPermissions() {
+        if (prefs.getBoolean("askedPermissions", false)) return
+        val wanted = buildList {
+            add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            if (android.os.Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS)
+        }.filter { carContext.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (wanted.isEmpty()) return
+        prefs.edit().putBoolean("askedPermissions", true).apply()
+        CarToast.makeText(carContext, "When parked, check your phone to allow location and notifications", CarToast.LENGTH_LONG).show()
+        runCatching {
+            carContext.requestPermissions(wanted) { granted, _ ->
+                if (granted.isNotEmpty()) { stopPhoneLocation(); if (started) startPhoneLocation() }
+            }
+        }
+    }
+
     private fun startPhoneLocation() {
         val manager = carContext.getSystemService(LocationManager::class.java) ?: return
         if (carContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
@@ -568,11 +586,13 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
     /** Called each frame with the car's position; refetches road lines after moving a few hundred metres. */
     fun maybeLoadRoads(ego: GeoPoint, now: Long) {
         if (roadsBusy || destroyed || now < roadsBlockedUntil) return
+        // Road lines are tens of kilobytes; over Bluetooth that would crowd out guidance, so skip them there.
+        if (api.lastTransport.contains("Bluetooth")) return
         val origin = roadsOrigin
-        if (origin != null && MapMath.distance(origin, ego) < 450 && now - roadsAt < 120_000) return
+        if (origin != null && MapMath.distance(origin, ego) < 300 && now - roadsAt < 120_000) return
         roadsBusy = true
-        val path = String.format(Locale.US, "/api/drive/roads?latitude=%.6f&longitude=%.6f&radius=%d", ego.lat, ego.lon, 1500)
-        actionWorker.execute {
+        val path = String.format(Locale.US, "/api/drive/roads?latitude=%.6f&longitude=%.6f&radius=%d", ego.lat, ego.lon, 800)
+        roadsWorker.execute {
             val result = runCatching { RoadLine.parse(api.get(path, 15)) }
             main.post {
                 roadsBusy = false

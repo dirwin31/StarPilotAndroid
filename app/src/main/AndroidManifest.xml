@@ -11,6 +11,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Navigation requests from Google Assistant and other apps (NF-6); the car session handles them in onCreateScreen and onNewIntent. -->
+            <intent-filter>
+                <action android:name="androidx.car.app.action.NAVIGATE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="geo" />
+            </intent-filter>
         </activity>
         <activity android:name="com.starpilot.auto.QuickTogglePickerActivity" android:exported="false" android:label="@string/quick_heading" />
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />

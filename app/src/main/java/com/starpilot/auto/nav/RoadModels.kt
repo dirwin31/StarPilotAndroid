@@ -6,6 +6,14 @@ import org.json.JSONObject
 internal class RoadLine(val roadClass: Int, val origin: GeoPoint, val east: FloatArray, val north: FloatArray) {
     val size: Int get() = minOf(east.size, north.size)
 
+    /** The line in metres (x east, y north), built once and moved onto the screen with one matrix per frame. */
+    val path: android.graphics.Path by lazy {
+        android.graphics.Path().apply {
+            moveTo(east[0], north[0])
+            for (i in 1 until size) lineTo(east[i], north[i])
+        }
+    }
+
     companion object {
         /** Parses /api/drive/roads: {"origin": {...}, "roads": [{"c": class, "p": [e0, n0, e1, n1, ...]}]}. */
         fun parse(json: JSONObject): List<RoadLine> {
@@ -22,7 +30,7 @@ internal class RoadLine(val roadClass: Int, val origin: GeoPoint, val east: Floa
                 val north = FloatArray(n) { coords.optDouble(it * 2 + 1, Double.NaN).toFloat() }
                 if (east.any { !it.isFinite() } || north.any { !it.isFinite() }) return@mapNotNull null
                 RoadLine(road.optInt("c", 4).coerceIn(0, 4), point, east, north)
-            }
+            }.sortedByDescending { it.roadClass }
         }
     }
 }

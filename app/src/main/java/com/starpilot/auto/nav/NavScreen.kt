@@ -27,7 +27,10 @@ internal class NavScreen(context: CarContext, private val controller: NavControl
         context.getCarService(AppManager::class.java).setSurfaceCallback(map)
         controller.addListener { invalidate() }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) { map.running = true }
+            override fun onStart(owner: LifecycleOwner) {
+                map.running = true
+                controller.requestMissingPermissions()
+            }
             override fun onStop(owner: LifecycleOwner) { map.running = false }
             override fun onDestroy(owner: LifecycleOwner) {
                 map.running = false
@@ -56,29 +59,34 @@ internal class NavScreen(context: CarContext, private val controller: NavControl
             hasRoute && controller.hostStopped -> strip.addAction(action(R.drawable.ic_nav_resume, "Resume") { controller.resumeGuidance() })
             hasRoute -> strip.addAction(action(R.drawable.ic_nav_stop, "End") { controller.clear() })
         }
-        strip.addAction(action(R.drawable.ic_nav_search, if (hasRoute) null else "Where to?") { openSearch() })
+        if (status == null && controller.error != null && !controller.api.isTestMode) {
+            // No StarPilot reachable (a reviewer, or the phone away from the car): offer the simulated drive directly.
+            strip.addAction(action(R.drawable.ic_nav_resume, "Try demo") { controller.startTestDrive() })
+        } else {
+            strip.addAction(action(R.drawable.ic_nav_search, if (hasRoute) null else "Where to?") { openSearch() })
+        }
         strip.addAction(action(if (controller.muted) R.drawable.ic_nav_volume_off else R.drawable.ic_nav_volume_on) { controller.toggleMute() })
         strip.addAction(action(R.drawable.ic_car_toggles, if (hasRoute) null else "Galaxy") {
             screenManager.push(GalaxyCarScreen(carContext, "home", controller.api, embedded = true))
         })
         val mapStrip = ActionStrip.Builder()
-            .addAction(Action.PAN)
+        if (carContext.carAppApiLevel >= 2) mapStrip.addAction(Action.PAN)
+        mapStrip
             .addAction(action(R.drawable.ic_nav_zoom_in) { map.zoom(1) })
             .addAction(action(R.drawable.ic_nav_zoom_out) { map.zoom(-1) })
             .addAction(action(R.drawable.ic_nav_recenter) {
                 map.recenter()
                 CarToast.makeText(carContext, "Following your car", CarToast.LENGTH_SHORT).show()
             })
-            .build()
         val builder = NavigationTemplate.Builder()
             .setActionStrip(strip.build())
-            .setMapActionStrip(mapStrip)
+            .setMapActionStrip(mapStrip.build())
             .setBackgroundColor(CarColor.createCustom(0xFF1B3A6B.toInt(), 0xFF1B3A6B.toInt()))
         if (carContext.carAppApiLevel >= 2) builder.setPanModeListener { inPan -> if (!inPan) map.draw() }
         when {
             status == null -> builder.setNavigationInfo(message(
                 if (controller.error == null) "Connecting to StarPilot…" else "Galaxy connection",
-                controller.error?.let { it.take(160) + " · Use Test Mode on your phone to try a simulated drive" }))
+                controller.error?.let { it.take(160) + " · Tap Try demo for a simulated drive" }))
             hasRoute && controller.hostStopped -> builder.setNavigationInfo(message("Guidance paused",
                 "Another app is giving directions. Tap Resume to switch back to StarPilot."))
             status.guiding -> {

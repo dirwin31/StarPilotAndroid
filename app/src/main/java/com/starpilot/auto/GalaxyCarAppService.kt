@@ -584,7 +584,7 @@ internal class GalaxyCarScreen(
 
     private fun open(name: String) {
         // Preserve the section for Back; older hosts also have a separate Controls screen.
-        val maxDepth = if (embedded) 5 else if (carContext.carAppApiLevel < 6) 4 else 3
+        val maxDepth = if (embedded) 4 else if (carContext.carAppApiLevel < 6) 4 else 3
         if (screenManager.stackSize >= maxDepth) screenManager.pop()
         screenManager.push(GalaxyCarScreen(carContext, name, api, embedded))
     }

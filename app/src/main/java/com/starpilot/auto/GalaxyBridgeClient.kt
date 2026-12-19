@@ -139,6 +139,9 @@ internal class GalaxyBridgeClient(private val context: Context) : Closeable {
             }
             service().send(message)
             return future.get(timeoutSeconds, TimeUnit.SECONDS)
+        } catch (failure: java.util.concurrent.TimeoutException) {
+            // A slow request (a Bluetooth scene poll, say) must not fail the others in flight; only this one gives up.
+            throw IOException("Galaxy app did not respond. Try again shortly.", failure)
         } catch (failure: Exception) {
             disconnect()
             if (failure is IOException) throw failure
