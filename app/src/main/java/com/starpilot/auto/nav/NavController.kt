@@ -81,6 +81,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         private set
     /** Stored road lines around the car (vector basemap); empty when the device has none. */
     var roads: List<RoadLine> = emptyList()
+    var roadControls: List<RoadControl> = emptyList()
         private set
     private var roadsOrigin: GeoPoint? = null
     private var roadsAt = 0L
@@ -587,12 +588,12 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         roadsBusy = true
         val path = String.format(Locale.US, "/api/drive/roads?latitude=%.6f&longitude=%.6f&radius=%d", ego.lat, ego.lon, 800)
         roadsWorker.execute {
-            val result = runCatching { RoadLine.parse(api.get(path, 15)) }
+            val result = runCatching { api.get(path, 15).let { RoadLine.parse(it) to RoadControl.parse(it) } }
             main.post {
                 roadsBusy = false
                 if (destroyed) return@post
                 roadsAt = SystemClock.elapsedRealtime()
-                result.onSuccess { roads = it; roadsOrigin = ego }
+                result.onSuccess { roads = it.first; roadControls = it.second; roadsOrigin = ego }
                     .onFailure { roadsBlockedUntil = roadsAt + if (it.message?.contains("Update Galaxy") == true) 300_000 else 30_000 }
             }
         }

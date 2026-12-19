@@ -87,7 +87,8 @@ internal class MapSurface(private val carContext: CarContext, private val contro
             visible = visible,
             stable = stable,
             showHud = true,
-            roads = controller.roads
+            roads = controller.roads,
+            controls = controller.roadControls
         )
         val canvas = try { surface.lockHardwareCanvas() } catch (_: IllegalArgumentException) { return } catch (_: IllegalStateException) { return }
         try {

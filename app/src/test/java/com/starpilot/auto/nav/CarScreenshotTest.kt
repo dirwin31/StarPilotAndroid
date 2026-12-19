@@ -108,13 +108,15 @@ class CarScreenshotTest {
     private fun map(status: NavStatus, scene: DriveScene, dark: Boolean, metersAhead: Float, visible: Rect): Bitmap {
         val bitmap = Bitmap.createBitmap(W - RAIL, H, Bitmap.Config.ARGB_8888)
         val ego = status.location!!.point
-        val roads = RoadLine.parse(demo.request(String.format(Locale.US,
-            "/api/drive/roads?latitude=%.6f&longitude=%.6f&radius=800", ego.lat, ego.lon), null))
+        val roadsJson = demo.request(String.format(Locale.US,
+            "/api/drive/roads?latitude=%.6f&longitude=%.6f&radius=800", ego.lat, ego.lon), null)
+        val roads = RoadLine.parse(roadsJson)
         val route = (controller.status?.route ?: status.route).orEmpty()
         BirdsEyeRenderer().draw(Canvas(bitmap), bitmap.width, bitmap.height, MapFrame(
             ego = ego, bearing = status.location!!.bearing ?: 0.0, route = route, routeStart = controller.routeStart(ego),
             destination = status.destination?.point, scene = scene, metric = false, dark = dark, metersAhead = metersAhead,
-            panX = 0f, panY = 0f, visible = visible, stable = visible, showHud = true, roads = roads))
+            panX = 0f, panY = 0f, visible = visible, stable = visible, showHud = true, roads = roads,
+            controls = RoadControl.parse(roadsJson)))
         return bitmap
     }
 

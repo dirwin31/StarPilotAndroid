@@ -8,6 +8,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Simulated StarPilot navigation and scene answers for Test Mode and Android Auto's test drive (NF-7). */
@@ -241,8 +242,14 @@ internal class DemoDrive(private val clock: () -> Long) {
             roads.put(JSONObject().put("c", roadClass).put("p", coords))
         }
         add(1, track.points)
+        val controls = JSONArray()
         var s = 60.0
         while (s < track.length) {
+            // Signals at every third cross street, on the drive's own road like a mapped intersection node.
+            if (((s - 60) / 130).roundToInt() % 3 == 0) {
+                val (at, _) = pointAt(s)
+                controls.put(JSONObject().put("k", "light").put("e", at[0] + offset[0]).put("n", at[1] + offset[1]))
+            }
             val (b, heading) = pointAt(s)
             val h = Math.toRadians(heading)
             val nx = cos(h); val ny = -sin(h)
@@ -251,7 +258,7 @@ internal class DemoDrive(private val clock: () -> Long) {
             s += 130.0
         }
         return JSONObject().put("origin", JSONObject().put("latitude", center.lat).put("longitude", center.lon))
-            .put("roads", roads).put("tiles", 1).put("truncated", false)
+            .put("roads", roads).put("controls", controls).put("tiles", 1).put("truncated", false)
     }
 
     private fun scene(now: Long): JSONObject {
@@ -280,10 +287,8 @@ internal class DemoDrive(private val clock: () -> Long) {
             val d = 60 + 130.0 * street - s
             if (d > 75 || 60 + 130.0 * street > track.length) break
             if (street % 3 == 0) {
-                // A light that turns green as the car gets close, so the demo never runs a red.
-                val red = d > 40
-                objects.put(JSONObject().put("kind", "light").put("d", d).put("y", side(d, 2 * LANE_WIDTH + 1.0)).put("lamp", if (red) "red" else "green"))
-                if (red && stop == null) stop = JSONObject().put("d", d - 4).put("should", true)
+                // The light itself comes from the map (roads); openpilot stops for it until the car gets close.
+                if (d > 40 && stop == null) stop = JSONObject().put("d", d - 4).put("should", true)
             } else {
                 objects.put(JSONObject().put("kind", "person").put("d", d - 3).put("y", side(d - 3, 2 * LANE_WIDTH + 2.2)).put("lamp", JSONObject.NULL))
                 objects.put(JSONObject().put("kind", "person").put("d", d + 4).put("y", side(d + 4, -2 * LANE_WIDTH - 2.6)).put("lamp", JSONObject.NULL))

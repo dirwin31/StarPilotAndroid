@@ -69,6 +69,36 @@ class BirdsEyeRenderTest {
         return bitmap
     }
 
+    /** Approaching a mapped light with openpilot stopping for it; a cross street's stop sign must not show. */
+    private fun mapped(): Bitmap {
+        val json = JSONObject().put("live", true).put("speed", 8.0)
+            .put("engaged", JSONObject().put("active", true).put("lat", true).put("long", true))
+            .put("lanes", JSONArray().put(curve(-1.8).put("p", 0.9)).put(curve(1.8).put("p", 0.9)))
+            .put("edges", JSONArray().put(curve(-5.4).put("std", 0.3)).put(curve(5.4).put("std", 0.3)))
+            .put("path", curve(0.0))
+            .put("stop", JSONObject().put("d", 30.0).put("should", true))
+        val origin = DemoDrive.ORIGIN
+        val roadsJson = JSONObject().put("origin", JSONObject().put("latitude", origin.lat).put("longitude", origin.lon))
+            .put("roads", JSONArray()
+                .put(JSONObject().put("c", 1).put("p", JSONArray(listOf(0.0, -50.0, 0.0, 300.0))))
+                .put(JSONObject().put("c", 2).put("p", JSONArray(listOf(-150.0, 40.0, 150.0, 40.0)))))
+            .put("controls", JSONArray()
+                .put(JSONObject().put("k", "light").put("e", 0.5).put("n", 40.0))
+                .put(JSONObject().put("k", "stop").put("e", 14.0).put("n", 40.0)))
+        val bitmap = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        BirdsEyeRenderer().draw(Canvas(bitmap), 1280, 720, MapFrame(
+            ego = origin, bearing = 0.0, route = emptyList(), routeStart = 0, destination = null, scene = DriveScene.parse(json, 0L),
+            metric = false, dark = true, metersAhead = 55f, panX = 0f, panY = 0f, visible = Rect(420, 90, 1280, 720),
+            stable = Rect(420, 90, 1280, 720), showHud = true, roads = RoadLine.parse(roadsJson), controls = RoadControl.parse(roadsJson)))
+        return bitmap
+    }
+
+    private fun count(bitmap: Bitmap, color: Int): Int {
+        var n = 0
+        for (y in 0 until bitmap.height step 2) for (x in 0 until bitmap.width step 2) if (bitmap.getPixel(x, y) == color) n++
+        return n
+    }
+
     private fun save(bitmap: Bitmap, name: String) {
         val dir = File("build/birdseye").apply { mkdirs() }
         File(dir, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -97,6 +127,13 @@ class BirdsEyeRenderTest {
         Canvas(big).apply { drawColor(0xFF1B4D3E.toInt()); drawBitmap(Bitmap.createScaledBitmap(icon, big.width, big.height, true), 0f, 0f, null) }
         save(big, "lanes-4x.png")
         assertTrue(colors(big) > 4)
+    }
+
+    @Test fun drawsMappedLightRedWhileStoppingAndSkipsCrossStreetSigns() {
+        val bitmap = mapped()
+        save(bitmap, "mapped-light.png")
+        assertTrue("the mapped light shows red while openpilot stops for it", count(bitmap, 0xFFFF453A.toInt()) > 0)
+        assertTrue("the cross street's stop sign is left out", count(bitmap, 0xFFC8181F.toInt()) == 0)
     }
 
     @Test fun drawsCloseBirdsEyeAndOverviewFrames() {

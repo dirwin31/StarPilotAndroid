@@ -37,7 +37,9 @@ internal class MapFrame(
     val stable: Rect,
     val showHud: Boolean,
     /** Nearby road centre lines from StarPilot's stored road tiles; empty when the device has none. */
-    val roads: List<RoadLine> = emptyList()
+    val roads: List<RoadLine> = emptyList(),
+    /** Mapped stop signs, traffic lights and yield signs from the same tiles. */
+    val controls: List<RoadControl> = emptyList()
 )
 
 /** Angled bird's-eye view from a chase camera, with openpilot's view of the road drawn as 3D geometry; never camera pixels. */
@@ -46,6 +48,14 @@ internal class BirdsEyeRenderer {
         const val NEAR = 1.0
         const val BEHIND_M = 40.0
         const val FOV_DEG = 36.0
+        // Which mapped controls are on the car's own road, as the comma's 3D drive view decides.
+        const val CONTROL_ON_ROAD = 3.0      // m from a map line heading the car's way
+        const val CONTROL_MATCH_COS = 0.866  // that line within 30 degrees of the car's heading
+        const val CONTROL_PATH_Y = 10.0      // m from the driving path at that distance
+        const val CONTROL_MERGE = 25.0       // m: one kind this close is one intersection
+        const val CONTROL_MAX = 2
+        const val CONTROL_STOP_SNAP = 20.0f  // m: drawn at the stop line when the planned stop is this near
+        const val CONTROL_SIDE = 3.2         // m right of the path where the posts stand
     }
 
     private class Palette(
@@ -441,7 +451,7 @@ internal class BirdsEyeRenderer {
         bodies += Body(-3.7, 0.0, egoColor, true)
         val items = ArrayList<Item>()
         for (body in bodies) items += Item(depthOf(body.a, 0.0)) { car(canvas, body, p, scene) }
-        for (o in scene.objects) items += Item(depthOf(o.d.toDouble(), 0.0)) { marker(canvas, o, p, scene) }
+        for (o in scene.objects + mapControls(frame)) items += Item(depthOf(o.d.toDouble(), 0.0)) { marker(canvas, o, p, scene) }
         items.sortByDescending { it.depth }
         for (item in items) item.draw()
         scene.leads.firstOrNull()?.takeIf { lead -> scene.objects.none { abs(it.d - lead.d) < 10f && abs(it.y - lead.y) < 8f } }?.let { lead ->
@@ -458,6 +468,59 @@ internal class BirdsEyeRenderer {
         }
     }
 
+    /** The map's stop signs, lights and yield signs on the car's own road ahead, as markers beside the path. */
+    private fun mapControls(frame: MapFrame): List<SceneObject> {
+        val ego = frame.ego ?: return emptyList()
+        if (frame.controls.isEmpty()) return emptyList()
+        val scene = frame.scene
+        val far = minOf(100.0, frame.metersAhead * 1.2)
+        val candidates = ArrayList<Triple<String, Double, Double>>()
+        val origin = MapMath.toLocal(ego, frame.controls[0].origin)
+        for (c in frame.controls) {
+            val car = MapMath.carFrame(origin[0] + c.east, origin[1] + c.north, frame.bearing)
+            val a = car[0]; val r = car[1]
+            if (a < -1.0 || a > far) continue
+            val path = scene.path?.let { yAt(it, a.toFloat()) } ?: 0.0
+            if (abs(r - path) > CONTROL_PATH_Y || !onOurRoad(frame, ego, a, r)) continue
+            candidates += Triple(c.kind, a, r)
+        }
+        candidates.sortBy { it.second }
+        val out = ArrayList<SceneObject>()
+        for ((kind, a, _) in candidates) {
+            if (out.size == CONTROL_MAX) break
+            if (out.any { it.kind == kind && abs(it.d - a) < CONTROL_MERGE }) continue
+            // The detector, when running, places the same sign more exactly.
+            if (scene.objects.any { it.kind == kind && abs(it.d - a) < CONTROL_MERGE }) continue
+            val stop = scene.stop?.d?.takeIf { kind != "yield" && abs(it - a.toFloat()) < CONTROL_STOP_SNAP }
+            val d = stop ?: a.toFloat()
+            val side = scene.path?.let { yAt(it, d) } ?: 0.0
+            out += SceneObject(kind, d, (side + CONTROL_SIDE).toFloat(), null)
+        }
+        return out
+    }
+
+    /** True when (a, r) lies on a map line that runs the car's way, not on a cross street. */
+    private fun onOurRoad(frame: MapFrame, ego: GeoPoint, a: Double, r: Double): Boolean {
+        if (frame.roads.isEmpty()) return true
+        val origin = MapMath.toLocal(ego, frame.roads[0].origin)
+        for (road in frame.roads) {
+            var pa = 0.0; var pr = 0.0
+            for (i in 0 until road.size) {
+                val car = MapMath.carFrame(origin[0] + road.east[i], origin[1] + road.north[i], frame.bearing)
+                if (i > 0) {
+                    val da = car[0] - pa; val dr = car[1] - pr
+                    val len = hypot(da, dr)
+                    if (len > 0.1 && abs(da) / len >= CONTROL_MATCH_COS) {
+                        val t = (((a - pa) * da + (r - pr) * dr) / (len * len)).coerceIn(0.0, 1.0)
+                        if (hypot(pa + da * t - a, pr + dr * t - r) <= CONTROL_ON_ROAD) return true
+                    }
+                }
+                pa = car[0]; pr = car[1]
+            }
+        }
+        return false
+    }
+
     // ---- road objects: people, cyclists, lights and stop signs as upright markers at their ground points
 
     private fun outline(p: Palette) = if (p === night) 0xFF070A0F.toInt() else 0xFFF4F6F8.toInt()
@@ -468,7 +531,7 @@ internal class BirdsEyeRenderer {
         val r = o.y.toDouble()
         if (!project(a, r, 0.0)) return
         val gx = pt[0]; val gy = pt[1]
-        val tall = when (o.kind) { "light" -> 4.6; "stop" -> 2.4; else -> 1.75 }
+        val tall = when (o.kind) { "light" -> 4.6; "stop", "yield" -> 2.4; else -> 1.75 }
         if (!project(a, r, tall)) return
         // Keep far markers readable and near ones from filling the screen.
         val h = (gy - pt[1]).coerceAtLeast(1f)
@@ -483,8 +546,10 @@ internal class BirdsEyeRenderer {
             "person" -> person(canvas, gx, gy, size, p)
             "cyclist" -> cyclist(canvas, gx, gy, size, p)
             "stop" -> stopSign(canvas, gx, gy, size, ppm)
+            "yield" -> yieldSign(canvas, gx, gy, size, ppm)
             "light" -> {
-                val lamp = o.lamp ?: scene.stop?.takeIf { it.should && abs(it.d - o.d) < 12f }?.let { "red" }
+                // With no detector colour, red only while openpilot is stopping for it; otherwise the lamps stay dark.
+                val lamp = o.lamp ?: scene.stop?.takeIf { it.should && it.d > o.d - 25f && it.d < o.d + 5f }?.let { "red" }
                 trafficLight(canvas, gx, gy, size, ppm, lamp)
             }
         }
@@ -548,6 +613,21 @@ internal class BirdsEyeRenderer {
         if (radius >= 14f) {
             text.color = Color.WHITE; text.textSize = radius * 0.52f
             canvas.drawText("STOP", x, cyS + text.textSize * 0.36f, text)
+        }
+    }
+
+    private fun yieldSign(canvas: Canvas, x: Float, ground: Float, h: Float, ppm: Float) {
+        val r = (0.48f * ppm).coerceAtLeast(10f)
+        val cyS = ground - h + r * 0.6f
+        post(canvas, x, ground, cyS, ppm)
+        for ((k, color) in listOf(1f to 0xFFD21E28.toInt(), 0.5f to Color.WHITE)) {
+            shape.moveTo(x - r * k, cyS - r * 0.55f * k)
+            shape.lineTo(x + r * k, cyS - r * 0.55f * k)
+            shape.lineTo(x, cyS + r * 1.05f * k)
+            shape.close()
+            fill.color = color
+            canvas.drawPath(shape, fill)
+            shape.reset()
         }
     }
 
