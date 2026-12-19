@@ -9,11 +9,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/**
- * A simulated drive for Test Mode and Android Auto's "test drive" (NF-7): it answers the same navigation
- * status, search, action and scene requests StarPilot does, from a car driving a looping block or a
- * route to a chosen place. No device, account or network is needed.
- */
+/** Simulated StarPilot navigation and scene answers for Test Mode and Android Auto's test drive (NF-7). */
 internal class DemoDrive(private val clock: () -> Long) {
     private class Track(val points: List<DoubleArray>, val cumulative: DoubleArray, val turns: List<Pair<Double, String>>, val closed: Boolean) {
         val length: Double get() = cumulative.last()

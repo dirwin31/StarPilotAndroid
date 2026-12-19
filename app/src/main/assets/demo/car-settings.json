@@ -1,0 +1,474 @@
+{
+ "hub": {
+  "sections": [
+   {
+    "id": "driving",
+    "title": "Driving Controls",
+    "pages": [
+     {
+      "id": "aol",
+      "title": "Always On Lateral"
+     },
+     {
+      "id": "lane_change",
+      "title": "Lane Changes"
+     },
+     {
+      "id": "lane",
+      "title": "Lane Centering"
+     },
+     {
+      "id": "curve",
+      "title": "Curve Speed Controller"
+     },
+     {
+      "id": "slc",
+      "title": "Speed Limit Controller"
+     }
+    ]
+   },
+   {
+    "id": "alerts",
+    "title": "Sounds & Display",
+    "pages": [
+     {
+      "id": "sounds",
+      "title": "Sounds & Alerts"
+     },
+     {
+      "id": "display",
+      "title": "Display"
+     },
+     {
+      "id": "appearance",
+      "title": "Visuals"
+     }
+    ]
+   }
+  ]
+ },
+ "pages": {
+  "aol": {
+   "view": "aol",
+   "title": "Always On Lateral",
+   "rows": [
+    {
+     "label": "Pause only while signaling",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Limits the low-speed steering pause to times when a turn signal is on."
+    },
+    {
+     "label": "Enable Always On Lateral",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Keeps steering assistance available independently of cruise control on supported vehicles."
+    }
+   ]
+  },
+  "lane_change": {
+   "view": "lane_change",
+   "title": "Lane Changes",
+   "rows": [
+    {
+     "label": "Allow lane changes",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin. Changes apply when the current signal and maneuver end; turning assistance off cancels it after the preference refresh."
+    },
+    {
+     "label": "One change per signal",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Allows one assisted lane change until you release the turn signal. Changes apply when the current signal and maneuver end; turning assistance off cancels it after the preference refresh."
+    },
+    {
+     "label": "Automatic Lane Changes",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Starts a lane change after the signal delay without a steering nudge, when the adjacent lane and blind spot are clear. Changes apply when the current signal and maneuver end; turning assistance off cancels it after the preference refresh."
+    },
+    {
+     "label": "Require Cruise for Automatic Lane Changes",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Limits nudgeless lane changes to when factory cruise or openpilot speed control is engaged. With cruise off, use a wheel nudge. If cruise engages after signaling, release and reapply the signal. Off also allows automatic changes during lateral-only driving; lane and blindspot checks still apply. Changes apply when the current signal and maneuver end; turning assistance off cancels it after the preference refresh. Requires factory cruise or openpilot speed control to be engaged for a nudgeless start. With cruise off, a wheel nudge still works. Engage cruise before signaling."
+    },
+    {
+     "label": "Close lane-change gap",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Temporarily reduces following time during a lane change when the lane and lead gap are clear. Temporarily reduces following time during a lane change when the lane and lead gap are clear; requires StarPilot speed control"
+    }
+   ]
+  },
+  "lane": {
+   "view": "lane",
+   "title": "Lane Centering",
+   "rows": [
+    {
+     "label": "Enable Lane Centering",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Uses detected lane lines to help keep the vehicle centered in its lane."
+    },
+    {
+     "label": "Pause on signal",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": false,
+     "action": false,
+     "reason": "Pauses lane-centering correction while a turn signal is on. Unavailable with the current vehicle or feature settings"
+    }
+   ]
+  },
+  "curve": {
+   "view": "curve",
+   "title": "Curve Speed Controller",
+   "rows": [
+    {
+     "label": "Curve Speed Controller",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Adjusts cruise speed for curves ahead using available learned cornering preferences."
+    },
+    {
+     "label": "Pause while following a lead",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Pauses curve-speed adjustments while following a lead vehicle."
+    },
+    {
+     "label": "Gentle Curve Slowdown",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Gently slows for curves in End to End when Curve Speed Controller has no speed target."
+    },
+    {
+     "label": "Show Curve status",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Shows when Curve Speed Controller is adjusting speed on the driving screen."
+    }
+   ]
+  },
+  "slc": {
+   "view": "slc",
+   "title": "Speed Limit Controller",
+   "rows": [
+    {
+     "label": "Speed Limit Controller",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Follows accepted limits plus offsets up to SET speed. Missing data uses the previous accepted limit."
+    },
+    {
+     "label": "Match Speed Limit on Engage",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Starts software cruise SET at the SLC limit plus offset. A limit accepted this session remains available during data gaps. Previous-drive history does not initialize SET. RES restores the previous SET. Redneck Cruise lowers the new SET only when a current limit is available."
+    },
+    {
+     "label": "Show speed limit signs",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Shows recognized speed-limit signs on the driving screen."
+    },
+    {
+     "label": "Override speed limit with +",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Press + to raise SET past the adjusted limit and use your new SET speed."
+    }
+   ]
+  },
+  "sounds": {
+   "view": "sounds",
+   "title": "Sounds & Alerts",
+   "rows": [
+    {
+     "label": "Green Light Alert",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Chimes once when the model’s traffic-light stop prediction clears while you remain stopped."
+    },
+    {
+     "label": "Lead Departing Alert",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Chimes once when the tracked vehicle ahead starts moving while you remain stopped."
+    },
+    {
+     "label": "Loud Blindspot Alert",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Chimes once for a vehicle in the blind spot on the side you’re signaling toward."
+    },
+    {
+     "label": "Blindspot Alert While Lateral Is Off",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Chimes once when signaling toward an occupied blind spot with steering assistance off or paused. Works independently of Loud Blindspot Alert."
+    },
+    {
+     "label": "Mute Blindspot Alert at Standstill",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Mutes Blindspot Alert While Lateral Is Off when stopped or moving below 1 mph."
+    }
+   ]
+  },
+  "display": {
+   "view": "display",
+   "title": "Display",
+   "rows": [
+    {
+     "label": "Custom Display Settings",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Uses your configured screen brightness and display timeouts."
+    },
+    {
+     "label": "Turn Off Comma Screen",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Pauses comma UI rendering to reduce CPU and GPU use. Tap once to wake the screen."
+    },
+    {
+     "label": "Keep Screen On While eGPU Loads",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Keeps the driving screen visible while an eGPU model loads. Manual Screen Off still works."
+    },
+    {
+     "label": "Retain color saturation through all engagement levels",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Keeps the road camera colors at the fully engaged grade in every on-road driving state."
+    }
+   ]
+  },
+  "appearance": {
+   "view": "appearance",
+   "title": "Visuals",
+   "rows": [
+    {
+     "label": "Developer Sidebar",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Shows live developer metrics on the right of the Big driving screen. Off gives that space back to the road view."
+    },
+    {
+     "label": "Driver Camera on Reverse",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Shows the driver camera while reversing."
+    },
+    {
+     "label": "Use StarPilot Widgets",
+     "value": "On",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Uses StarPilot driving widgets in place of the stock confidence ball."
+    },
+    {
+     "label": "Hide Personality Alerts",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Hides the alert shown when the driving personality changes on the comma and Android Auto."
+    },
+    {
+     "label": "Wheel brake and acceleration colors",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Colors the steering wheel to show braking and acceleration."
+    },
+    {
+     "label": "Lead Indicator",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Shows lines on the driving path for the lead vehicle and for planned stops."
+    },
+    {
+     "label": "C4 turn signal animation",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Shows an amber border for turn signals on comma 4."
+    },
+    {
+     "label": "C4 red blind-spot border",
+     "value": "Off",
+     "choices": [
+      "Off",
+      "On"
+     ],
+     "available": true,
+     "action": true,
+     "reason": "Shows a red border for blind-spot warnings on comma 4."
+    }
+   ]
+  }
+ }
+}

@@ -2,11 +2,11 @@ package com.starpilot.auto.nav
 
 import org.json.JSONObject
 
-/** One road centre line, in metres east/north of origin. Class 0 motorway, 1 major, 2 street, 3 link, 4 minor. */
+/** One road centre line, in meters east/north of origin. Class 0 motorway, 1 major, 2 street, 3 link, 4 minor. */
 internal class RoadLine(val roadClass: Int, val origin: GeoPoint, val east: FloatArray, val north: FloatArray) {
     val size: Int get() = minOf(east.size, north.size)
 
-    /** The line in metres (x east, y north), built once and moved onto the screen with one matrix per frame. */
+    /** The line in meters (x east, y north), built once and moved onto the screen with one matrix per frame. */
     val path: android.graphics.Path by lazy {
         android.graphics.Path().apply {
             moveTo(east[0], north[0])

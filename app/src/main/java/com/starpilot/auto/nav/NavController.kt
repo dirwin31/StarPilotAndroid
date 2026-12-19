@@ -47,11 +47,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
-/**
- * Owns everything the navigation screens show: polls StarPilot's navigation status and driving scene through
- * Galaxy, tracks the car's position, and reports guidance to Android Auto (trip metadata for the cluster,
- * navigation notifications and spoken prompts). All state is read and written on the main thread.
- */
+/** Navigation state for the car screens: polls StarPilot through Galaxy and reports guidance to Android Auto; main thread only. */
 internal class NavController(private val carContext: CarContext, lifecycle: Lifecycle) : DefaultLifecycleObserver {
     companion object {
         private const val CHANNEL = "navigation"
@@ -157,9 +153,9 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         main.removeCallbacks(statusLoop)
         main.removeCallbacks(sceneLoop)
         stopPhoneLocation()
-        if (navigating) runCatching { navigationManager.navigationEnded() }
+        if (navigating) navigationManager.navigationEnded()
         navigating = false
-        runCatching { navigationManager.clearNavigationManagerCallback() }
+        navigationManager.clearNavigationManagerCallback()
         cancelNotification()
         tts?.shutdown()
         tts = null
@@ -252,16 +248,17 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         val s = status ?: return
         val active = (s.guiding || s.routing) && !hostStopped
         if (active && !navigating) {
-            runCatching { navigationManager.navigationStarted() }.onSuccess { navigating = true }
+            navigationManager.navigationStarted()
+            navigating = true
         }
         if (navigating && (!active || s.destination == null)) {
-            runCatching { navigationManager.navigationEnded() }
+            navigationManager.navigationEnded()
             navigating = false
             cancelNotification()
             stopSpeaking()
         }
         if (!navigating) return
-        runCatching { navigationManager.updateTrip(trip(s)) }
+        navigationManager.updateTrip(trip(s))
         if (s.guiding) {
             notifyGuidance(s)
             speak(s)
@@ -445,18 +442,16 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         if (key == alertKey) return
         alertKey = key
         if (alert == null || carContext.carAppApiLevel < 5) return
-        runCatching {
-            val builder = Alert.Builder(ALERT_ID, CarText.create(alert.text1.ifBlank { alert.text2 }), 8_000)
-            if (alert.text1.isNotBlank() && alert.text2.isNotBlank()) builder.setSubtitle(CarText.create(alert.text2))
-            carContext.getCarService(AppManager::class.java).showAlert(builder.build())
-        }
+        val builder = Alert.Builder(ALERT_ID, CarText.create(alert.text1.ifBlank { alert.text2 }), 8_000)
+        if (alert.text1.isNotBlank() && alert.text2.isNotBlank()) builder.setSubtitle(CarText.create(alert.text2))
+        carContext.getCarService(AppManager::class.java).showAlert(builder.build())
     }
 
     // ---------------------------------------------------------------- host callbacks
 
     internal fun stopForHost() {
         hostStopped = true
-        if (navigating) runCatching { navigationManager.navigationEnded() }
+        if (navigating) navigationManager.navigationEnded()
         navigating = false
         cancelNotification()
         stopSpeaking()
@@ -535,17 +530,12 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
     /** Once per install, ask on the phone for location and notifications if they were never granted (NF-3 needs notifications). */
     fun requestMissingPermissions() {
         if (prefs.getBoolean("askedPermissions", false)) return
-        val wanted = buildList {
-            add(android.Manifest.permission.ACCESS_FINE_LOCATION)
-            if (android.os.Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS)
-        }.filter { carContext.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        val wanted = navigationPermissions().filter { carContext.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isEmpty()) return
         prefs.edit().putBoolean("askedPermissions", true).apply()
         CarToast.makeText(carContext, "When parked, check your phone to allow location and notifications", CarToast.LENGTH_LONG).show()
-        runCatching {
-            carContext.requestPermissions(wanted) { granted, _ ->
-                if (granted.isNotEmpty()) { stopPhoneLocation(); if (started) startPhoneLocation() }
-            }
+        carContext.requestPermissions(wanted) { granted, _ ->
+            if (granted.isNotEmpty()) { stopPhoneLocation(); if (started) startPhoneLocation() }
         }
     }
 
@@ -583,7 +573,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
         return MapMath.move(fix.point, smoothedBearing ?: target, speed * dt) to (smoothedBearing ?: target)
     }
 
-    /** Called each frame with the car's position; refetches road lines after moving a few hundred metres. */
+    /** Called each frame with the car's position; refetches road lines after moving a few hundred meters. */
     fun maybeLoadRoads(ego: GeoPoint, now: Long) {
         if (roadsBusy || destroyed || now < roadsBlockedUntil) return
         // Road lines are tens of kilobytes; over Bluetooth that would crowd out guidance, so skip them there.

@@ -31,8 +31,10 @@ internal object QuickToggles {
 
     /** Test Mode starts with the sample controls pinned so the Quick tab works without any phone setup. */
     private val demoDefaults = listOf(
-        QuickPin("demo-controls", "Cabin display", "Sample controls"),
-        QuickPin("demo-controls", "Parked alerts", "Sample controls")
+        QuickPin("curve", "Curve Speed Controller", "Curve Speed Controller"),
+        QuickPin("slc", "Speed Limit Controller", "Speed Limit Controller"),
+        QuickPin("aol", "Enable Always On Lateral", "Always On Lateral"),
+        QuickPin("sounds", "Green Light Alert", "Sounds & Alerts")
     )
 
     fun load(context: Context): List<QuickPin> {

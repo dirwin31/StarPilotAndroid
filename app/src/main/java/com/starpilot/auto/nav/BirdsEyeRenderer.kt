@@ -25,7 +25,7 @@ internal class MapFrame(
     val scene: DriveScene,
     val metric: Boolean,
     val dark: Boolean,
-    /** Metres from the car to the top of the visible area. */
+    /** Meters from the car to the top of the visible area. */
     val metersAhead: Float,
     val panX: Float,
     val panY: Float,
@@ -36,10 +36,7 @@ internal class MapFrame(
     val roads: List<RoadLine> = emptyList()
 )
 
-/**
- * Draws the bird's-eye map: a north-free, heading-up road map around the car with openpilot's view of the
- * road (lane lines, edges, path, nearby cars) drawn as map geometry. No camera pixels, no video.
- */
+/** Heading-up map with openpilot's view of the road drawn as geometry; never camera pixels. */
 internal class BirdsEyeRenderer {
     companion object {
         private const val BEHIND_M = 14f
@@ -68,7 +65,7 @@ internal class BirdsEyeRenderer {
     private val roadMatrix = android.graphics.Matrix()
     private val matrixValues = FloatArray(9)
 
-    /** Screen position of a point in the car frame (metres ahead, metres right). */
+    /** Screen position of a point in the car frame (meters ahead, meters right). */
     private fun sx(right: Float) = cx + right * scale
     private fun sy(ahead: Float) = cy - ahead * scale
 
@@ -94,7 +91,7 @@ internal class BirdsEyeRenderer {
         val ego = frame.ego ?: return
         if (frame.roads.isEmpty()) return
         stroke.pathEffect = null
-        // East/north metres -> screen is one affine map (rotate to heading-up, scale, place the car), shared by every line.
+        // East/north meters -> screen is one affine map (rotate to heading-up, scale, place the car), shared by every line.
         val origin = MapMath.toLocal(ego, frame.roads[0].origin)
         val h = Math.toRadians(frame.bearing)
         val c = (cos(h) * scale).toFloat(); val s = (sin(h) * scale).toFloat()

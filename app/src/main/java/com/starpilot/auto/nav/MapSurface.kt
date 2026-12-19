@@ -21,7 +21,7 @@ internal class MapSurface(private val carContext: CarContext, private val contro
     private var stable = Rect()
     private var panX = 0f
     private var panY = 0f
-    /** Null while following automatically, else the driver's chosen metres ahead. */
+    /** Null while following automatically, else the driver's chosen meters ahead. */
     private var manualZoom: Float? = null
     var running = false
         set(value) {

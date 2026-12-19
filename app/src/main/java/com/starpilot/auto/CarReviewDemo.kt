@@ -8,7 +8,8 @@ import java.util.UUID
 /** Offline, opt-in data for reviewers using Android Auto without the primary app. */
 internal class CarReviewDemo(private val context: Context) {
     private val pending = mutableMapOf<String, Triple<String, Int, String>>()
-    private val pages = mutableMapOf<String, JSONObject>()
+    /** StarPilot's own settings pages (definitions and stock-like values), editable in memory for the demo. */
+    private val settings by lazy { JSONObject(context.assets.open("demo/car-settings.json").bufferedReader().use { it.readText() }) }
     private val drive by lazy { com.starpilot.auto.nav.DemoDrive { android.os.SystemClock.elapsedRealtime() } }
 
     @Synchronized fun request(path: String, payload: JSONObject?): JSONObject {
@@ -35,31 +36,14 @@ internal class CarReviewDemo(private val context: Context) {
             return JSONObject().put("saved", true)
         }
         if (payload != null) error("This demo action is unavailable")
-        if (path == "/api/settings/pages/hub") return JSONObject()
-            .put("sections", JSONArray().put(JSONObject().put("id", "demo")
-                .put("title", "Galaxy demo")
-                .put("pages", JSONArray().put(JSONObject().put("id", "demo-controls")
-                    .put("title", "Sample controls")))))
-        if (path == "/api/settings/pages/demo-controls") return page("demo-controls")
+        if (path == "/api/settings/pages/hub") return JSONObject(settings.getJSONObject("hub").toString())
+        if (path.startsWith("/api/settings/pages/")) return JSONObject(page(path.removePrefix("/api/settings/pages/")).toString())
         val asset = path.substringBefore('?').removePrefix("/api/")
         require(path.startsWith("/api/") && !asset.contains("..") && !asset.contains('%') &&
             !asset.contains('\\')) { "Invalid demo request" }
         return JSONObject(context.assets.open("demo/api/$asset.json").bufferedReader().use { it.readText() })
     }
 
-    private fun page(view: String): JSONObject {
-        require(view == "demo-controls") { "Unknown demo page" }
-        return pages.getOrPut(view) {
-            JSONObject().put("view", view).put("title", "Sample controls")
-                .put("rows", JSONArray()
-                    .put(control("Cabin display", "On"))
-                    .put(control("Parked alerts", "Off")))
-        }
-    }
-
-    private fun control(label: String, value: String) = JSONObject()
-        .put("label", label).put("value", value).put("available", true)
-        .put("action", true)
-        .put("choices", JSONArray().put("On").put("Off"))
-        .put("reason", "Simulated setting")
+    private fun page(view: String): JSONObject =
+        settings.getJSONObject("pages").optJSONObject(view) ?: error("Unknown demo page")
 }

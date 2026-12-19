@@ -127,21 +127,15 @@ class ReviewSetupActivity : Activity() {
         showNavigation()
     }
 
-    private fun navigationPermissions(): Array<String> = buildList {
-        add(android.Manifest.permission.ACCESS_FINE_LOCATION)
-        add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (android.os.Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS)
-    }.toTypedArray()
-
     private fun showNavigation() {
-        val missing = navigationPermissions().filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        val missing = com.starpilot.auto.nav.navigationPermissions().filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
         navDetail.text = getString(R.string.nav_intro) + "\n\n" +
             getString(if (missing.isEmpty()) R.string.nav_permissions_ready else R.string.nav_permissions_missing)
         navButton.visibility = if (missing.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
     }
 
     private fun requestNavigationPermissions() {
-        requestPermissions(navigationPermissions(), 7)
+        requestPermissions(com.starpilot.auto.nav.navigationPermissions().toTypedArray(), 7)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

@@ -3,7 +3,7 @@ package com.starpilot.auto.nav
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A curve in the car frame: x metres ahead, y metres to the right. */
+/** A curve in the car frame: x meters ahead, y meters to the right. */
 internal class SceneCurve(val x: FloatArray, val y: FloatArray, val weight: Float) {
     val size: Int get() = minOf(x.size, y.size)
 }

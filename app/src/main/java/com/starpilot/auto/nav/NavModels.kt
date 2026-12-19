@@ -3,6 +3,13 @@ package com.starpilot.auto.nav
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Location keeps the map smooth between StarPilot updates; notifications carry turn-by-turn (NF-3). */
+internal fun navigationPermissions(): List<String> = buildList {
+    add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+    add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+    if (android.os.Build.VERSION.SDK_INT >= 33) add(android.Manifest.permission.POST_NOTIFICATIONS)
+}
+
 /** A WGS84 position. */
 internal data class GeoPoint(val lat: Double, val lon: Double) {
     val valid: Boolean get() = lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0

@@ -127,7 +127,7 @@ internal object Maneuvers {
         }
     }
 
-    /** Spoken prompt thresholds in metres, farthest first, scaled to speed. */
+    /** Spoken prompt thresholds in meters, farthest first, scaled to speed. */
     fun promptThresholds(speedMs: Double): List<Double> =
         if (speedMs > 22) listOf(1600.0, 500.0, 120.0) else listOf(500.0, 150.0, 35.0)
 }

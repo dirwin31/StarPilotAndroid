@@ -5,13 +5,13 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Small-area projection: metres east/north of an origin, and the car's heading-up frame. */
+/** Small-area projection: meters east/north of an origin, and the car's heading-up frame. */
 internal object MapMath {
     private const val EARTH_RADIUS = 6_371_008.8
 
     private fun rad(deg: Double) = Math.toRadians(deg)
 
-    /** East and north metres of p from origin (equirectangular; accurate to a few cm over a few km). */
+    /** East and north meters of p from origin (equirectangular; accurate to a few cm over a few km). */
     fun toLocal(origin: GeoPoint, p: GeoPoint): DoubleArray {
         val east = rad(p.lon - origin.lon) * EARTH_RADIUS * cos(rad(origin.lat))
         val north = rad(p.lat - origin.lat) * EARTH_RADIUS
@@ -37,7 +37,7 @@ internal object MapMath {
         return (Math.toDegrees(atan2(d[0], d[1])) + 360.0) % 360.0
     }
 
-    /** East/north metres to the car frame: (metres ahead, metres right) for a car heading bearingDeg. */
+    /** East/north meters to the car frame: (meters ahead, meters right) for a car heading bearingDeg. */
     fun carFrame(east: Double, north: Double, bearingDeg: Double): DoubleArray {
         val h = rad(bearingDeg)
         return doubleArrayOf(east * sin(h) + north * cos(h), east * cos(h) - north * sin(h))

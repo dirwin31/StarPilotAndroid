@@ -251,6 +251,12 @@ internal class GalaxyCarScreen(
     private fun homeTemplate(): Template {
         if (activeTab == "quick" && carContext.carAppApiLevel >= 6 && !embedded) return tabs(quickTemplate(false))
         val list = ItemList.Builder()
+        if (embedded) {
+            // Android Auto shows six rows while driving, so the settings come before the trip summary.
+            list.addItem(row("Toggles", "Galaxy settings by category") { open("sections") })
+            list.addItem(row("Quick toggles", "Your favourite switches") { open("quick") })
+            list.addItem(row("Device Health", "Model and device status") { open("monitor") })
+        }
         when (activeTab) {
             "home" -> addOverview(list)
             "monitor" -> if (snapshot == null) addConnectionActions(list) else addStatistics(list, snapshot)
@@ -262,9 +268,11 @@ internal class GalaxyCarScreen(
         }
         if (api.isTestMode) list.addItem(row("Exit Test Mode", "Try the Galaxy app connection") { switchMode(false) })
         if (carContext.carAppApiLevel < 6 || embedded) {
-            list.addItem(row("Quick toggles", "Your favourite switches") { open("quick") })
-            list.addItem(row("Device Health", "Model and device status") { open("monitor") })
-            list.addItem(row("Toggles", "Galaxy settings by category") { open("sections") })
+            if (!embedded) {
+                list.addItem(row("Quick toggles", "Your favourite switches") { open("quick") })
+                list.addItem(row("Device Health", "Model and device status") { open("monitor") })
+                list.addItem(row("Toggles", "Galaxy settings by category") { open("sections") })
+            }
             return ListTemplate.Builder().setTitle("Galaxy").setHeaderAction(if (embedded) Action.BACK else Action.APP_ICON)
                 .setSingleList(list.build()).build()
         }
