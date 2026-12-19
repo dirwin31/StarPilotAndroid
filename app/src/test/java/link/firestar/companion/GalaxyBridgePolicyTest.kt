@@ -28,6 +28,32 @@ class GalaxyBridgePolicyTest {
         assertFalse(GalaxyBridgePolicy.allowed("GET", "/api/drives/stats?timezone=America%2F..%2Fetc"))
     }
 
+    @Test fun navigationAndSceneReadsAreAllowed() {
+        assertTrue(GalaxyBridgePolicy.allowed("GET", "/api/drive/scene"))
+        assertTrue(GalaxyBridgePolicy.allowed("GET", "/api/navigation/status"))
+        assertTrue(GalaxyBridgePolicy.allowed("GET", "/api/navigation/status?routeKey=0123456789abcdef"))
+        assertTrue(GalaxyBridgePolicy.allowed("POST", "/api/navigation/search"))
+        assertTrue(GalaxyBridgePolicy.allowed("POST", "/api/navigation/action"))
+        assertFalse(GalaxyBridgePolicy.allowed("POST", "/api/drive/scene"))
+        assertFalse(GalaxyBridgePolicy.allowed("GET", "/api/navigation/status?routeKey=XYZ"))
+        assertFalse(GalaxyBridgePolicy.allowed("GET", "/api/navigation/status?routeKey=0123456789abcdef&x=1"))
+        assertFalse(GalaxyBridgePolicy.allowed("POST", "/api/navigation/phone-trip"))
+        assertFalse(GalaxyBridgePolicy.allowed("POST", "/api/navigation/offline"))
+        assertFalse(GalaxyBridgePolicy.allowed("GET", "/api/navigation/map/tiles/1/1/1.png"))
+    }
+
+    @Test fun navigationWritesRequireKnownShapes() {
+        assertTrue(GalaxyBridgePolicy.validSearch(setOf("query"), "Coffee"))
+        assertFalse(GalaxyBridgePolicy.validSearch(setOf("query"), "a"))
+        assertFalse(GalaxyBridgePolicy.validSearch(setOf("query", "searchId"), "Coffee"))
+        assertFalse(GalaxyBridgePolicy.validSearch(setOf("query"), 42))
+        assertTrue(GalaxyBridgePolicy.validDestination(setOf("name", "latitude", "longitude", "address"), "Home", 37.7, -122.4))
+        assertFalse(GalaxyBridgePolicy.validDestination(setOf("name", "latitude", "longitude", "token"), "Home", 37.7, -122.4))
+        assertFalse(GalaxyBridgePolicy.validDestination(setOf("name", "latitude", "longitude"), "Home", 137.7, -122.4))
+        assertFalse(GalaxyBridgePolicy.validDestination(setOf("name", "latitude", "longitude"), "", 37.7, -122.4))
+        assertFalse(GalaxyBridgePolicy.validDestination(setOf("name", "latitude", "longitude"), "Home", "37.7", -122.4))
+    }
+
     @Test fun carWritesRequireKnownFieldsAndSimpleValues() {
         assertTrue(GalaxyBridgePolicy.validPreview(setOf("view", "row", "value"), "display", 2, "On"))
         assertFalse(GalaxyBridgePolicy.validPreview(setOf("view", "row", "value"), "display", 2, "100"))

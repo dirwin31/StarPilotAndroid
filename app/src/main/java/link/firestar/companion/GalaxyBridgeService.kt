@@ -31,7 +31,10 @@ class GalaxyBridgeService : Service() {
         private const val COMPANION = "com.starpilot.auto"
         private const val HELLO = 1
         private const val REQUEST = 2
-        private const val VERSION = 1
+        /** Highest protocol this Galaxy speaks. Version 2 adds navigation and the bird's-eye driving scene. */
+        private const val VERSION = 2
+        /** Oldest companion protocol still served; version 1 companions keep their original actions. */
+        private const val MIN_COMPANION_VERSION = 1
         private val CAR_SERVICE = ComponentName(COMPANION, "com.starpilot.auto.GalaxyCarAppService")
         @Volatile private var instance: GalaxyBridgeService? = null
 
@@ -41,7 +44,7 @@ class GalaxyBridgeService : Service() {
             val compatible = installed && runCatching {
                 pm.getServiceInfo(CAR_SERVICE, PackageManager.GET_META_DATA).metaData
                     ?.getInt("com.starpilot.auto.bridge.version", 0) ?: 0
-            }.getOrDefault(0) >= VERSION
+            }.getOrDefault(0) >= MIN_COMPANION_VERSION
             val trusted = installed && trustedUid(context, pm.getPackageUid(COMPANION, 0))
             val connected = trusted && instance?.let { it.lastSeen > 0 && SystemClock.elapsedRealtime() - it.lastSeen < 60_000 } == true
             return JSONObject().put("installed", installed).put("compatible", compatible)
@@ -118,7 +121,7 @@ class GalaxyBridgeService : Service() {
     }
 
     private fun handleRequest(input: Bundle): Bundle {
-        require(input.getInt("version") == VERSION) { "Incompatible Android Auto companion" }
+        require(input.getInt("version") in MIN_COMPANION_VERSION..VERSION) { "Incompatible Android Auto companion" }
         val method = input.getString("method") ?: ""
         val path = input.getString("path") ?: ""
         require(GalaxyBridgePolicy.allowed(method, path)) { "Action unavailable in Android Auto" }
@@ -184,7 +187,8 @@ class GalaxyBridgeService : Service() {
             lastTransport = networkTransport
             return it
         }
-        if (body != null && networkFailure.exceptionOrNull() != null) throw networkFailure.exceptionOrNull()!!
+        // Settings writes stay on the transport that previewed them; navigation requests may fall back to Bluetooth.
+        if (body != null && path.startsWith("/api/settings/") && networkFailure.exceptionOrNull() != null) throw networkFailure.exceptionOrNull()!!
         val transport = synchronized(BleTransport.connectionLock) {
             BleTransport.active?.takeIf { it.open } ?: run {
                 if (BleTransport.busy) throw IOException("Phone is connecting to Galaxy")
