@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -44,7 +45,7 @@ internal class BirdsEyeRenderer {
     private companion object {
         const val NEAR = 1.0
         const val BEHIND_M = 40.0
-        const val FOV_DEG = 48.0
+        const val FOV_DEG = 36.0
     }
 
     private class Palette(
@@ -218,26 +219,29 @@ internal class BirdsEyeRenderer {
         val scene = frame.scene
         val live = scene.live && close
 
-        // Lower and closer when following the car; higher and steeper for the route overview.
+        // Steeper for the route overview. The camera sits where our car lands 80% down the view and the top of the
+        // view meets the ground [MapFrame.metersAhead] ahead.
         val t = ((frame.metersAhead - 40f) / 860f).coerceIn(0f, 1f).toDouble()
-        val pitch = Math.toRadians(30.0 + 28.0 * t)
+        val pitch = Math.toRadians(38.0 + 24.0 * t)
         cosP = cos(pitch); sinP = sin(pitch)
-        camDist = frame.metersAhead * 0.62
         focal = height / (2 * tan(Math.toRadians(FOV_DEG / 2)))
         cx = area.exactCenterX()
-        cy = area.top + area.height() * 0.40f
+        cy = area.top + area.height() * 0.42f
+        val topAngle = pitch - atan((cy - area.top) / focal)
+        val egoAngle = pitch - atan((cy - (area.top + area.height() * 0.8f)) / focal)
+        camH = frame.metersAhead / (1 / tan(topAngle) - 1 / tan(egoAngle))
+        val behind = camH / tan(egoAngle)
+        camDist = hypot(camH, behind)
         val perPixel = camDist / focal
-        val targetA = frame.metersAhead * 0.18 + frame.panY * perPixel / sinP
         camR = -frame.panX * perPixel
-        camA = targetA - camDist * cosP
-        camH = camDist * sinP
+        camA = -behind + frame.panY * perPixel / sinP
 
         fill.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), p.groundFar, p.ground, Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
         fill.shader = null
 
         frame.ego?.let { ego ->
-            drawGrid(canvas, frame, ego, p)
+            if (frame.roads.isEmpty()) drawGrid(canvas, frame, ego, p)
             drawRoads(canvas, frame, ego, p)
             if (live) drawRoadSurface(canvas, scene, p)
             drawRoute(canvas, frame, ego, p, live)
@@ -247,9 +251,9 @@ internal class BirdsEyeRenderer {
         frame.ego?.let { ego -> frame.destination?.let { drawDestination(canvas, ego, it, frame.bearing, p) } }
 
         // Distance haze: the far ground fades out instead of ending at a hard edge.
-        fill.shader = LinearGradient(0f, area.top.toFloat(), 0f, area.top + area.height() * 0.38f,
+        fill.shader = LinearGradient(0f, area.top.toFloat(), 0f, area.top + area.height() * 0.14f,
             p.haze, p.haze and 0x00FFFFFF, Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, 0f, width.toFloat(), area.top + area.height() * 0.38f, fill)
+        canvas.drawRect(0f, 0f, width.toFloat(), area.top + area.height() * 0.14f, fill)
         fill.shader = null
 
         if (frame.showHud) drawHud(canvas, frame, p, if (frame.stable.isEmpty) area else frame.stable)
@@ -363,6 +367,16 @@ internal class BirdsEyeRenderer {
             ribbon(shape, 0.55)
             drawPath(canvas, (color and 0x00FFFFFF) or 0x8C000000.toInt())
         }
+        scene.stop?.let { stop ->
+            val a = stop.d.toDouble()
+            val r = scene.path?.let { yAt(it, stop.d) } ?: 0.0
+            if (stop.should) {
+                quad(shape, a - 2.5, r - 2.2, a + 0.6, r - 2.2, a + 0.6, r + 2.2, a - 2.5, r + 2.2)
+                drawPath(canvas, 0x33FF3B30)
+            }
+            quad(shape, a - 0.5, r - 1.8, a, r - 1.8, a, r + 1.8, a - 0.5, r + 1.8)
+            drawPath(canvas, if (stop.should) 0xFFFF4D42.toInt() else p.lane)
+        }
         for (lane in scene.lanes) {
             val alpha = (lane.weight.coerceIn(0f, 1f) * 255).roundToInt()
             if (alpha < 30) continue
@@ -375,18 +389,27 @@ internal class BirdsEyeRenderer {
             ribbon(shape, 0.13)
             drawPath(canvas, p.edge)
         }
-        fill.color = 0x55FFB020
         for ((on, side) in listOf(scene.blindLeft to -1.0, scene.blindRight to 1.0)) {
             if (!on) continue
             begin(); add(-8.0, side * 3.5); add(3.0, side * 3.5)
-            ribbon(shape, 1.6)
-            drawPath(canvas, 0x38FFB020)
-            ribbon(shape, 0.9)
+            ribbon(shape, 1.4)
             drawPath(canvas, 0x40FFB020)
         }
     }
 
+    private fun yAt(curve: SceneCurve, x: Float): Double {
+        for (i in 1 until curve.size) {
+            if (curve.x[i] >= x) {
+                val span = (curve.x[i] - curve.x[i - 1]).takeIf { it > 1e-3f } ?: 1f
+                val k = ((x - curve.x[i - 1]) / span).coerceIn(0f, 1f)
+                return (curve.y[i - 1] + (curve.y[i] - curve.y[i - 1]) * k).toDouble()
+            }
+        }
+        return curve.y[curve.size - 1].toDouble()
+    }
+
     private class Body(val a: Double, val r: Double, val color: Int, val ego: Boolean)
+    private class Item(val depth: Double, val draw: () -> Unit)
 
     private fun drawObjects(canvas: Canvas, frame: MapFrame, p: Palette, live: Boolean) {
         val scene = frame.scene
@@ -401,6 +424,7 @@ internal class BirdsEyeRenderer {
         val egoColor = if (p === night) 0xFFDCE3EC.toInt() else 0xFF3A4350.toInt()
         val bodies = ArrayList<Body>()
         for (car in scene.cars) bodies += Body(car.d.toDouble(), car.y.toDouble(), p.body, false)
+        var leadColor = Color.WHITE
         scene.leads.forEachIndexed { i, lead ->
             val color = when {
                 i > 0 -> p.body
@@ -408,16 +432,146 @@ internal class BirdsEyeRenderer {
                 (lead.vRel ?: 0f) < -1.5f -> 0xFFFFB020.toInt()
                 else -> 0xFF2EC4D6.toInt()
             }
+            if (i == 0) leadColor = color
             bodies += Body(lead.d.toDouble(), lead.y.toDouble(), color, false)
         }
-        // A soft halo under our car.
-        for ((radius, alpha) in listOf(6.0 to 0x12, 4.4 to 0x1E, 3.2 to 0x2A)) {
-            disc(shape, -1.4, 0.0, radius)
-            drawPath(canvas, (state and 0x00FFFFFF) or (alpha shl 24))
-        }
+        // One soft pool of the engagement colour under our car.
+        disc(shape, -1.4, 0.0, 3.6)
+        drawPath(canvas, (state and 0x00FFFFFF) or 0x2E000000)
         bodies += Body(-3.7, 0.0, egoColor, true)
-        bodies.sortByDescending { depthOf(it.a, 0.0) }
-        for (body in bodies) car(canvas, body, p, scene)
+        val items = ArrayList<Item>()
+        for (body in bodies) items += Item(depthOf(body.a, 0.0)) { car(canvas, body, p, scene) }
+        for (o in scene.objects) items += Item(depthOf(o.d.toDouble(), 0.0)) { marker(canvas, o, p, scene) }
+        items.sortByDescending { it.depth }
+        for (item in items) item.draw()
+        scene.leads.firstOrNull()?.let { lead ->
+            if (!project(lead.d + 2.3, lead.y + 1.3, 1.6)) return@let
+            val meters = lead.d + 1.5f
+            val label = if (frame.metric) "${meters.roundToInt()} m" else "${((meters * 3.28084f) / 5).roundToInt() * 5} ft"
+            text.textAlign = Paint.Align.LEFT
+            text.textSize = 26f
+            text.color = if (p === night) 0xCC000000.toInt() else 0xCCFFFFFF.toInt()
+            canvas.drawText(label, pt[0] + 2f, pt[1] + 2f, text)
+            text.color = leadColor
+            canvas.drawText(label, pt[0], pt[1], text)
+            text.textAlign = Paint.Align.CENTER
+        }
+    }
+
+    // ---- road objects: people, cyclists, lights and stop signs as upright markers at their ground points
+
+    private fun outline(p: Palette) = if (p === night) 0xFF070A0F.toInt() else 0xFFF4F6F8.toInt()
+    private fun figure(p: Palette) = if (p === night) 0xFFE8EDF3.toInt() else 0xFF2B3340.toInt()
+
+    private fun marker(canvas: Canvas, o: SceneObject, p: Palette, scene: DriveScene) {
+        val a = o.d.toDouble()
+        val r = o.y.toDouble()
+        if (!project(a, r, 0.0)) return
+        val gx = pt[0]; val gy = pt[1]
+        val tall = when (o.kind) { "light" -> 4.6; "stop" -> 2.4; else -> 1.75 }
+        if (!project(a, r, tall)) return
+        // Keep far markers readable and near ones from filling the screen.
+        val h = (gy - pt[1]).coerceAtLeast(1f)
+        val scale = (if (o.kind == "light") 58f else 34f).div(h).coerceAtLeast(1f).coerceAtMost(3.5f)
+        val size = (h * scale).coerceAtMost(cy * 0.55f)
+        val ppm = size / tall.toFloat()
+        // Ground shadow.
+        fill.color = p.shadow
+        rect.set(gx - 0.5f * ppm, gy - 0.16f * ppm * sinP.toFloat(), gx + 0.5f * ppm, gy + 0.16f * ppm * sinP.toFloat())
+        canvas.drawOval(rect, fill)
+        when (o.kind) {
+            "person" -> person(canvas, gx, gy, size, p)
+            "cyclist" -> cyclist(canvas, gx, gy, size, p)
+            "stop" -> stopSign(canvas, gx, gy, size, ppm)
+            "light" -> {
+                val lamp = o.lamp ?: scene.stop?.takeIf { it.should && abs(it.d - o.d) < 12f }?.let { "red" }
+                trafficLight(canvas, gx, gy, size, ppm, lamp)
+            }
+        }
+    }
+
+    /** Fills [shape] with a dark rim, then the figure colour, so markers read on any ground. */
+    private fun figurePath(canvas: Canvas, p: Palette, rim: Float) {
+        line.color = outline(p); line.strokeWidth = rim * 2; line.strokeJoin = Paint.Join.ROUND
+        canvas.drawPath(shape, line)
+        fill.color = figure(p)
+        canvas.drawPath(shape, fill)
+        shape.reset()
+    }
+
+    private fun person(canvas: Canvas, x: Float, ground: Float, h: Float, p: Palette) {
+        val leg = h * 0.11f
+        rect.set(x - h * 0.13f, ground - h * 0.5f, x - h * 0.13f + leg, ground); shape.addRoundRect(rect, leg / 2, leg / 2, Path.Direction.CW)
+        rect.set(x + h * 0.13f - leg, ground - h * 0.5f, x + h * 0.13f, ground); shape.addRoundRect(rect, leg / 2, leg / 2, Path.Direction.CW)
+        rect.set(x - h * 0.16f, ground - h * 0.8f, x + h * 0.16f, ground - h * 0.44f); shape.addRoundRect(rect, h * 0.08f, h * 0.08f, Path.Direction.CW)
+        shape.addCircle(x, ground - h * 0.9f, h * 0.1f, Path.Direction.CW)
+        figurePath(canvas, p, (h * 0.03f).coerceAtLeast(1.5f))
+    }
+
+    private fun cyclist(canvas: Canvas, x: Float, ground: Float, h: Float, p: Palette) {
+        val wheel = h * 0.2f
+        val rim = (h * 0.03f).coerceAtLeast(1.5f)
+        for (dx in floatArrayOf(-h * 0.3f, h * 0.3f)) {
+            line.color = outline(p); line.strokeWidth = h * 0.06f + rim * 2
+            canvas.drawCircle(x + dx, ground - wheel, wheel, line)
+            line.color = figure(p); line.strokeWidth = h * 0.06f
+            canvas.drawCircle(x + dx, ground - wheel, wheel, line)
+        }
+        // Frame from the rear hub over the pedals to the bars, then the rider leaning forward.
+        shape.moveTo(x - h * 0.3f, ground - wheel); shape.lineTo(x - h * 0.02f, ground - wheel)
+        shape.lineTo(x + h * 0.22f, ground - h * 0.5f); shape.lineTo(x - h * 0.12f, ground - h * 0.48f); shape.close()
+        rect.set(x - h * 0.16f, ground - h * 0.8f, x + h * 0.06f, ground - h * 0.46f); shape.addRoundRect(rect, h * 0.07f, h * 0.07f, Path.Direction.CW)
+        shape.addCircle(x + h * 0.04f, ground - h * 0.9f, h * 0.1f, Path.Direction.CW)
+        figurePath(canvas, p, rim)
+    }
+
+    private fun post(canvas: Canvas, x: Float, ground: Float, top: Float, ppm: Float) {
+        line.color = 0xFF9AA3AF.toInt(); line.strokeWidth = (0.12f * ppm).coerceAtLeast(2.5f)
+        canvas.drawLine(x, ground, x, top, line)
+    }
+
+    private fun stopSign(canvas: Canvas, x: Float, ground: Float, h: Float, ppm: Float) {
+        val radius = (0.42f * ppm).coerceAtLeast(9f)
+        val cyS = ground - h + radius
+        post(canvas, x, ground, cyS, ppm)
+        for ((rad, color) in listOf(radius to Color.WHITE, radius * 0.86f to 0xFFC8181F.toInt())) {
+            for (i in 0 until 8) {
+                val angle = Math.toRadians(22.5 + i * 45.0)
+                val px = x + rad * cos(angle).toFloat(); val py = cyS + rad * sin(angle).toFloat()
+                if (i == 0) shape.moveTo(px, py) else shape.lineTo(px, py)
+            }
+            shape.close()
+            fill.color = color
+            canvas.drawPath(shape, fill)
+            shape.reset()
+        }
+        if (radius >= 14f) {
+            text.color = Color.WHITE; text.textSize = radius * 0.52f
+            canvas.drawText("STOP", x, cyS + text.textSize * 0.36f, text)
+        }
+    }
+
+    private fun trafficLight(canvas: Canvas, x: Float, ground: Float, h: Float, ppm: Float, lamp: String?) {
+        val w = (0.5f * ppm).coerceAtLeast(12f)
+        val boxH = w * 2.5f
+        val top = ground - h
+        post(canvas, x, ground, top + boxH, ppm)
+        rect.set(x - w / 2 - 2f, top - 2f, x + w / 2 + 2f, top + boxH + 2f)
+        fill.color = 0xFFC8CDD4.toInt(); canvas.drawRoundRect(rect, w * 0.35f, w * 0.35f, fill)
+        rect.set(x - w / 2, top, x + w / 2, top + boxH)
+        fill.color = 0xFF1A2029.toInt(); canvas.drawRoundRect(rect, w * 0.32f, w * 0.32f, fill)
+        val lamps = listOf(Triple("red", 0xFFFF453A.toInt(), 0xFF4A2522.toInt()),
+            Triple("amber", 0xFFFFB020.toInt(), 0xFF4A3B1E.toInt()), Triple("green", 0xFF30E08A.toInt(), 0xFF1F4231.toInt()))
+        lamps.forEachIndexed { i, (name, lit, dim) ->
+            val ly = top + boxH * (0.19f + 0.31f * i)
+            val on = name == lamp
+            if (on) {
+                fill.color = (lit and 0x00FFFFFF) or 0x55000000
+                canvas.drawCircle(x, ly, w * 0.62f, fill)
+            }
+            fill.color = if (on) lit else dim
+            canvas.drawCircle(x, ly, w * 0.3f, fill)
+        }
     }
 
     private fun disc(into: Path, a: Double, r: Double, radius: Double) {

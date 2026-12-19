@@ -1,113 +1,78 @@
 package com.starpilot.auto.nav
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
+import androidx.annotation.DrawableRes
 import androidx.car.app.model.CarIcon
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
-import kotlin.math.cos
-import kotlin.math.sin
+import com.starpilot.auto.R
 
-/** Turn arrows and lane strips drawn at runtime, so every StarPilot maneuver has a matching icon. */
+/** Maneuver and lane icons from Material Symbols' navigation set, so turn cards match the host's own arrows. */
 internal object NavIcons {
     private val cache = object : LinkedHashMap<String, CarIcon>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CarIcon>?) = size > 48
     }
 
-    private fun paint(color: Int, width: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.color = color
-        style = Paint.Style.STROKE
-        strokeWidth = width
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+    @DrawableRes
+    private fun turn(modifier: String?): Int = when (modifier?.lowercase()) {
+        "uturn" -> R.drawable.ic_maneuver_u_turn_left
+        "sharp left" -> R.drawable.ic_maneuver_turn_sharp_left
+        "left" -> R.drawable.ic_maneuver_turn_left
+        "slight left" -> R.drawable.ic_maneuver_turn_slight_left
+        "slight right" -> R.drawable.ic_maneuver_turn_slight_right
+        "right" -> R.drawable.ic_maneuver_turn_right
+        "sharp right" -> R.drawable.ic_maneuver_turn_sharp_right
+        else -> R.drawable.ic_maneuver_straight
     }
 
-    /** Draws a road arrow that leaves the bottom centre and bends by angle degrees (negative is left). */
-    private fun arrow(canvas: Canvas, cx: Float, bottom: Float, size: Float, angle: Float, color: Int, width: Float) {
-        val stroke = paint(color, width)
-        val path = Path()
-        val stemTop = bottom - size * 0.45f
-        path.moveTo(cx, bottom)
-        path.lineTo(cx, stemTop)
-        val rad = Math.toRadians(angle.toDouble())
-        val reach = size * 0.42f
-        val tipX: Float
-        val tipY: Float
-        if (angle >= 179f) {
-            // U-turn to the left: up, over and back down.
-            val r = size * 0.18f
-            path.quadTo(cx, stemTop - r * 1.6f, cx - r, stemTop - r * 1.6f)
-            path.quadTo(cx - 2 * r, stemTop - r * 1.6f, cx - 2 * r, stemTop)
-            tipX = cx - 2 * r
-            tipY = stemTop + r * 0.9f
-            path.lineTo(tipX, tipY)
-            canvas.drawPath(path, stroke)
-            head(canvas, tipX, tipY, Math.PI.toFloat(), size, color)
-            return
+    @DrawableRes
+    fun maneuverIcon(type: String?, modifier: String?): Int {
+        val left = modifier?.contains("left") == true
+        val right = modifier?.contains("right") == true
+        return when (type?.lowercase()) {
+            "arrive" -> R.drawable.ic_maneuver_location_on
+            "depart" -> R.drawable.ic_maneuver_navigation
+            "roundabout", "rotary", "roundabout turn", "exit roundabout", "exit rotary" ->
+                if (left) R.drawable.ic_maneuver_roundabout_left else R.drawable.ic_maneuver_roundabout_right
+            "merge" -> R.drawable.ic_maneuver_merge
+            "on ramp", "off ramp" -> when {
+                left -> R.drawable.ic_maneuver_ramp_left
+                right -> R.drawable.ic_maneuver_ramp_right
+                else -> R.drawable.ic_maneuver_straight
+            }
+            "fork" -> when {
+                left -> R.drawable.ic_maneuver_fork_left
+                right -> R.drawable.ic_maneuver_fork_right
+                else -> R.drawable.ic_maneuver_straight
+            }
+            else -> turn(modifier)
         }
-        tipX = cx + (sin(rad) * reach).toFloat()
-        tipY = stemTop - (cos(rad) * reach).toFloat()
-        path.quadTo(cx, stemTop - reach * 0.35f, tipX, tipY)
-        canvas.drawPath(path, stroke)
-        head(canvas, tipX, tipY, rad.toFloat(), size, color)
     }
 
-    private fun head(canvas: Canvas, x: Float, y: Float, rad: Float, size: Float, color: Int) {
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
-        val len = size * 0.2f
-        val half = size * 0.15f
-        val dx = sin(rad.toDouble()).toFloat()
-        val dy = -cos(rad.toDouble()).toFloat()
-        val p = Path()
-        p.moveTo(x + dx * len, y + dy * len)
-        p.lineTo(x - dy * half, y + dx * half)
-        p.lineTo(x + dy * half, y - dx * half)
-        p.close()
-        canvas.drawPath(p, fill)
-    }
-
-    fun maneuver(type: String?, modifier: String?): CarIcon = cache.getOrPut("m|$type|$modifier") {
-        val size = 128
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val white = Color.WHITE
-        when (type?.lowercase()) {
-            "arrive" -> {
-                val pin = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = white; style = Paint.Style.FILL }
-                canvas.drawCircle(64f, 46f, 26f, pin)
-                val tail = Path().apply { moveTo(42f, 58f); lineTo(64f, 112f); lineTo(86f, 58f); close() }
-                canvas.drawPath(tail, pin)
-                canvas.drawCircle(64f, 46f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK })
-            }
-            "roundabout", "rotary", "roundabout turn", "exit roundabout", "exit rotary" -> {
-                canvas.drawCircle(64f, 54f, 22f, paint(white, 11f))
-                arrow(canvas, 64f, 120f, 110f, Maneuvers.arrowAngle(modifier).coerceIn(-135f, 135f), white, 12f)
-            }
-            "merge" -> {
-                canvas.drawLine(30f, 118f, 30f, 70f, paint(0x99FFFFFF.toInt(), 10f))
-                arrow(canvas, 64f, 122f, 118f, if (modifier?.contains("left") == true) -30f else 30f, white, 13f)
-            }
-            else -> arrow(canvas, 64f, 122f, 118f, Maneuvers.arrowAngle(modifier), white, 14f)
-        }
-        CarIcon.Builder(IconCompat.createWithBitmap(bitmap)).build()
+    fun maneuver(context: Context, type: String?, modifier: String?): CarIcon = cache.getOrPut("m|$type|$modifier") {
+        CarIcon.Builder(IconCompat.createWithResource(context, maneuverIcon(type, modifier))).build()
     }
 
     /** A strip of lane arrows; recommended lanes are bright, others dim. */
-    fun lanes(lanes: List<NavLane>): CarIcon? {
+    fun lanes(context: Context, lanes: List<NavLane>): CarIcon? {
         if (lanes.isEmpty()) return null
         val key = "l|" + lanes.joinToString(";") { "${it.active}:${it.activeDirection}:${it.directions.joinToString(",")}" }
         return cache.getOrPut(key) {
-            val cell = 56
-            val bitmap = Bitmap.createBitmap(cell * lanes.size.coerceAtMost(10), cell, Bitmap.Config.ARGB_8888)
+            val cell = 64
+            val shown = lanes.take(10)
+            val bitmap = Bitmap.createBitmap(cell * shown.size, cell, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            lanes.take(10).forEachIndexed { i, lane ->
+            shown.forEachIndexed { i, lane ->
                 val directions = lane.directions.ifEmpty { listOf("straight") }
-                directions.forEach { direction ->
+                // Dim arrows first so the recommended one sits on top where a lane allows several.
+                directions.sortedBy { lane.active && (lane.activeDirection == null || lane.activeDirection == it) }.forEach { direction ->
                     val chosen = lane.active && (lane.activeDirection == null || lane.activeDirection == direction)
-                    arrow(canvas, i * cell + cell / 2f, cell - 4f, cell - 8f, Maneuvers.arrowAngle(direction),
-                        if (chosen) Color.WHITE else 0x66FFFFFF, 6f)
+                    val drawable = ContextCompat.getDrawable(context, turn(direction))?.mutate() ?: return@forEach
+                    drawable.setBounds(i * cell + 4, 4, (i + 1) * cell - 4, cell - 4)
+                    drawable.alpha = if (chosen) 255 else 90
+                    drawable.draw(canvas)
                 }
             }
             CarIcon.Builder(IconCompat.createWithBitmap(bitmap)).build()

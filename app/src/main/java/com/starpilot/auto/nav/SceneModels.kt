@@ -2,6 +2,7 @@ package com.starpilot.auto.nav
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
 
 /** A curve in the car frame: x meters ahead, y meters to the right. */
 internal class SceneCurve(val x: FloatArray, val y: FloatArray, val weight: Float) {
@@ -11,6 +12,12 @@ internal class SceneCurve(val x: FloatArray, val y: FloatArray, val weight: Floa
 internal data class SceneLead(val d: Float, val y: Float, val vRel: Float?, val fromModel: Boolean)
 internal data class SceneCar(val id: Int, val d: Float, val y: Float, val vRel: Float)
 internal data class SceneAlert(val text1: String, val text2: String, val status: String)
+
+/** Where the driving model plans to stop with no lead to stop behind; [should] is the model's own stop call. */
+internal data class SceneStop(val d: Float, val should: Boolean)
+
+/** A road-object detection: [kind] is person, cyclist, light or stop; [lamp] is red or green for a light. */
+internal data class SceneObject(val kind: String, val d: Float, val y: Float, val lamp: String?)
 
 /** One /api/drive/scene sample: geometry only, display only. */
 internal class DriveScene(
@@ -37,10 +44,13 @@ internal class DriveScene(
     val path: SceneCurve? = null,
     val leads: List<SceneLead> = emptyList(),
     val cars: List<SceneCar> = emptyList(),
+    val stop: SceneStop? = null,
+    val objects: List<SceneObject> = emptyList(),
     val receivedAtMillis: Long = 0L
 ) {
     companion object {
         val OFFLINE = DriveScene(false)
+        private val OBJECT_KINDS = setOf("person", "cyclist", "light", "stop")
 
         private fun curve(json: JSONObject?, weightKey: String?): SceneCurve? {
             json ?: return null
@@ -72,6 +82,7 @@ internal class DriveScene(
             }?.takeIf { it.text1.isNotBlank() || it.text2.isNotBlank() }
             val leads = json.optJSONArray("leads")
             val cars = json.optJSONArray("cars")
+            val objects = json.optJSONArray("objects")
             return DriveScene(
                 live = true,
                 speed = json.optDouble("speed", 0.0).toFloat().takeIf { it.isFinite() } ?: 0f,
@@ -107,6 +118,16 @@ internal class DriveScene(
                     val y = car.optDouble("y", Double.NaN).toFloat()
                     if (!d.isFinite() || !y.isFinite()) null
                     else SceneCar(car.optInt("id"), d, y, car.optDouble("vRel", 0.0).toFloat())
+                },
+                stop = json.optJSONObject("stop")?.let { stop ->
+                    stop.optFloatOrNull("d")?.takeIf { it in 0f..120f }?.let { SceneStop(it, stop.optBoolean("should")) }
+                },
+                objects = (0 until minOf(objects?.length() ?: 0, 16)).mapNotNull { i ->
+                    val o = objects?.optJSONObject(i) ?: return@mapNotNull null
+                    val kind = o.optString("kind").takeIf { it in OBJECT_KINDS } ?: return@mapNotNull null
+                    val d = o.optFloatOrNull("d")?.takeIf { it > 0f && it <= 120f } ?: return@mapNotNull null
+                    val y = o.optFloatOrNull("y")?.takeIf { abs(it) <= 40f } ?: return@mapNotNull null
+                    SceneObject(kind, d, y, o.optString("lamp").takeIf { kind == "light" && (it == "red" || it == "green") })
                 },
                 receivedAtMillis = nowMillis
             )

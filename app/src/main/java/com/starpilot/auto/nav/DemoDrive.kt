@@ -6,6 +6,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 
@@ -271,6 +272,26 @@ internal class DemoDrive(private val clock: () -> Long) {
         val cars = JSONArray().put(JSONObject().put("id", 1).put("d", sideD).put("y", LANE_WIDTH - k * sideD * sideD / 2).put("vRel", 1.5 * cos(t / 7)))
         if ((t % 20) < 13) cars.put(JSONObject().put("id", 2).put("d", 38 + 6 * sin(t / 3)).put("y", -LANE_WIDTH - k * 1400).put("vRel", -0.4))
         val turning = abs(k) > 0.004
+        val objects = JSONArray()
+        var stop: JSONObject? = null
+        fun side(at: Double, right: Double) = right - k * at * at / 2
+        var street = floor((s - 60) / 130).toInt() + 1
+        while (true) {
+            val d = 60 + 130.0 * street - s
+            if (d > 75 || 60 + 130.0 * street > track.length) break
+            if (street % 3 == 0) {
+                // A light that turns green as the car gets close, so the demo never runs a red.
+                val red = d > 40
+                objects.put(JSONObject().put("kind", "light").put("d", d).put("y", side(d, 2 * LANE_WIDTH + 1.0)).put("lamp", if (red) "red" else "green"))
+                if (red && stop == null) stop = JSONObject().put("d", d - 4).put("should", true)
+            } else {
+                objects.put(JSONObject().put("kind", "person").put("d", d - 3).put("y", side(d - 3, 2 * LANE_WIDTH + 2.2)).put("lamp", JSONObject.NULL))
+                objects.put(JSONObject().put("kind", "person").put("d", d + 4).put("y", side(d + 4, -2 * LANE_WIDTH - 2.6)).put("lamp", JSONObject.NULL))
+            }
+            street++
+        }
+        val bikeD = 45 + 15 * sin(t / 9)
+        if ((t % 30) < 18) objects.put(JSONObject().put("kind", "cyclist").put("d", bikeD).put("y", side(bikeD, 2 * LANE_WIDTH - 0.8)).put("lamp", JSONObject.NULL))
         val dest = destination
         val streetIndex = track.turns.count { it.first <= s }
         return JSONObject().put("version", 1).put("live", true).put("ageMs", 40)
@@ -289,5 +310,6 @@ internal class DemoDrive(private val clock: () -> Long) {
             .put("leads", JSONArray().put(JSONObject().put("d", leadD).put("y", -k * leadD * leadD / 2).put("v", SPEED + 1.6 * cos(t / 5))
                 .put("vRel", 1.6 * cos(t / 5)).put("source", "radar")))
             .put("cars", cars)
-    }
-}
+            .put("stop", stop ?: JSONObject.NULL)
+            .put("objects", objects)
+    }}

@@ -3,6 +3,7 @@ package com.starpilot.auto.nav
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,6 +41,34 @@ class BirdsEyeRenderTest {
         return bitmap
     }
 
+    private fun curve(offset: Double) = JSONObject()
+        .put("x", JSONArray().apply { for (i in 0..16) put(i * 6.0) })
+        .put("y", JSONArray().apply { for (i in 0..16) put(offset) })
+
+    /** A stopped-at-a-light scene with every road object kind close enough to read. */
+    private fun objects(dark: Boolean): Bitmap {
+        val json = JSONObject().put("live", true).put("speed", 6.0)
+            .put("engaged", JSONObject().put("active", true).put("lat", true).put("long", true))
+            .put("lanes", JSONArray().put(curve(-1.8).put("p", 0.9)).put(curve(1.8).put("p", 0.9)))
+            .put("edges", JSONArray().put(curve(-5.4).put("std", 0.3)).put(curve(5.4).put("std", 0.3)))
+            .put("path", curve(0.0))
+            .put("stop", JSONObject().put("d", 26.0).put("should", true))
+            .put("objects", JSONArray()
+                .put(JSONObject().put("kind", "light").put("d", 31.0).put("y", 6.5).put("lamp", "red"))
+                .put(JSONObject().put("kind", "light").put("d", 31.0).put("y", -6.5).put("lamp", JSONObject.NULL))
+                .put(JSONObject().put("kind", "person").put("d", 22.0).put("y", 7.2))
+                .put(JSONObject().put("kind", "person").put("d", 29.0).put("y", 2.5))
+                .put(JSONObject().put("kind", "cyclist").put("d", 14.0).put("y", 4.6))
+                .put(JSONObject().put("kind", "stop").put("d", 40.0).put("y", -7.0)))
+        val scene = DriveScene.parse(json, 0L)
+        val bitmap = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        BirdsEyeRenderer().draw(Canvas(bitmap), 1280, 720, MapFrame(
+            ego = DemoDrive.ORIGIN, bearing = 0.0, route = emptyList(), routeStart = 0, destination = null, scene = scene,
+            metric = false, dark = dark, metersAhead = 55f, panX = 0f, panY = 0f, visible = Rect(420, 90, 1280, 720),
+            stable = Rect(420, 90, 1280, 720), showHud = true))
+        return bitmap
+    }
+
     private fun save(bitmap: Bitmap, name: String) {
         val dir = File("build/birdseye").apply { mkdirs() }
         File(dir, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -49,6 +78,14 @@ class BirdsEyeRenderTest {
         val seen = HashSet<Int>()
         for (y in 0 until bitmap.height step 8) for (x in 0 until bitmap.width step 8) seen += bitmap.getPixel(x, y)
         return seen.size
+    }
+
+    @Test fun drawsRoadObjectsAndTheStopLine() {
+        val night = objects(dark = true)
+        save(night, "objects-night.png"); save(objects(dark = false), "objects-day.png")
+        var lit = 0
+        for (y in 0 until night.height step 2) for (x in 0 until night.width step 2) if (night.getPixel(x, y) == 0xFFFF453A.toInt()) lit++
+        assertTrue("the red lamp is lit", lit > 0)
     }
 
     @Test fun drawsCloseBirdsEyeAndOverviewFrames() {

@@ -272,10 +272,14 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
 
     fun step(instruction: NavInstruction): Step {
         val maneuver = Maneuver.Builder(Maneuvers.type(instruction.type, instruction.modifier))
-            .setIcon(NavIcons.maneuver(instruction.type, instruction.modifier)).build()
-        val step = Step.Builder(instruction.text.ifBlank { "Continue" }).setManeuver(maneuver)
+            .setIcon(NavIcons.maneuver(carContext, instruction.type, instruction.modifier)).build()
+        val full = instruction.text.ifBlank { "Continue" }
+        val road = Maneuvers.road(full)
+        // The arrow already says which way; the card reads cleaner with just the street when there is one.
+        val cue = if (road != null) CarText.Builder(road).addVariant(full).build() else CarText.create(full)
+        val step = Step.Builder(cue).setManeuver(maneuver)
         val lanes = instruction.lanes.filter { it.directions.isNotEmpty() }
-        val image = NavIcons.lanes(lanes)
+        val image = NavIcons.lanes(carContext, lanes)
         if (lanes.isNotEmpty() && image != null) {
             lanes.forEach { lane ->
                 val builder = Lane.Builder()
@@ -287,7 +291,7 @@ internal class NavController(private val carContext: CarContext, lifecycle: Life
             }
             step.setLanesImage(image)
         }
-        scene.road?.let { step.setRoad(it) }
+        road?.let { step.setRoad(it) }
         return step.build()
     }
 

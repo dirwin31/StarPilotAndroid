@@ -96,6 +96,11 @@ internal object Maneuvers {
         else -> LaneDirection.SHAPE_UNKNOWN
     }
 
+    private val ONTO = Regex("""\b(?:onto|toward|towards)\s+(.+?)\s*$""", RegexOption.IGNORE_CASE)
+
+    /** The street a spoken instruction leads onto ("Turn left onto Orbit Street" gives "Orbit Street"), or null. */
+    fun road(text: String): String? = ONTO.find(text)?.groupValues?.get(1)?.takeIf { it.length in 2..60 }
+
     /** Display value and Distance unit, rounded the way drivers read distances. */
     fun distance(meters: Double, metric: Boolean): Pair<Double, Int> {
         val m = if (meters.isFinite()) meters.coerceAtLeast(0.0) else 0.0
